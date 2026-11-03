@@ -1,0 +1,11 @@
+[package]
+name = "chidoripop-ocr-oneocr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chidoripop-core.workspace = true
+anyhow.workspace = true
+libloading.workspace = true
+dirs.workspace = true

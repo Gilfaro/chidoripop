@@ -1,0 +1,54 @@
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+
+#text {
+  position: absolute;
+  inset: 0;
+  font-family: "Yu Gothic UI", "Meiryo", "MS Gothic", sans-serif;
+}
+
+/* One absolutely positioned span per OCR glyph. The text is transparent:
+   the game's own pixels show through, the span only gives Hachidori
+   something to scan at the right spot. display: flex, not block: Hachidori
+   ends a sentence at a block box, and a positioned flex span is the
+   overlay layout it treats as inline. */
+.g {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: transparent;
+  white-space: pre;
+  text-align: center;
+  cursor: default;
+  user-select: text;
+}
+.g.v {
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+}
+
+/* debug = true in config: show what the overlay thinks is where */
+body.debug .g {
+  color: rgba(255, 60, 60, 0.55);
+  outline: 1px solid rgba(0, 160, 255, 0.6);
+}
+
+#toast {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  max-width: 40vw;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: rgba(20, 20, 28, 0.85);
+  color: #eee;
+  font: 13px/1.4 "Segoe UI", sans-serif;
+  pointer-events: none;
+}

@@ -1,0 +1,13 @@
+[package]
+name = "chidoripop-ocr-screenai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chidoripop-core.workspace = true
+anyhow.workspace = true
+libloading.workspace = true
+dirs.workspace = true
+tracing.workspace = true
+prost = "0.14"

@@ -1,0 +1,8 @@
+target/
+/overlay/electron/node_modules/
+/models/
+/runtime/
+*.log
+/overlay/extensions/
+/overlay/chidoripop-extension.json
+/dist/

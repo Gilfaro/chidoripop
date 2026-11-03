@@ -1,0 +1,11 @@
+{
+  "name": "chidoripop-overlay-electron",
+  "productName": "chidoripop overlay",
+  "version": "0.1.0",
+  "description": "Electron host for the chidoripop OCR overlay (fallback for the built-in WebView2 host)",
+  "private": true,
+  "main": "main.js",
+  "dependencies": {
+    "electron": "43.8.3"
+  }
+}

@@ -1,0 +1,19 @@
+[package]
+name = "chidoripop-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "chidoripop-bench"
+path = "src/main.rs"
+
+[dependencies]
+chidoripop = { path = "../app" }
+chidoripop-core.workspace = true
+chidoripop-capture.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+tracing-subscriber.workspace = true
+toml.workspace = true
+chidoripop-anki.workspace = true

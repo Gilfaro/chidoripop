@@ -1,0 +1,2 @@
+// Icon resource 1: the exe icon in Explorer and the tray icon (main.rs).
+1 ICON "chidoripop.ico"

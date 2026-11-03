@@ -1,0 +1,21 @@
+[package]
+name = "chidoripop-ocr-ppocr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["directml"]
+directml = ["ort/directml"]
+
+[dependencies]
+chidoripop-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+tracing.workspace = true
+dirs.workspace = true
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "half", "load-dynamic"] }
+ndarray = "0.17"
+imageproc = { version = "0.27", default-features = false }
+image = { workspace = true }
+half = "2"

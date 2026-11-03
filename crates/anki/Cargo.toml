@@ -1,0 +1,18 @@
+[package]
+name = "chidoripop-anki"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chidoripop-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+ureq = { version = "3", default-features = false, features = ["json"] }
+base64 = "0.23"
+webp = { version = "0.3", default-features = false }
+ravif = { version = "0.13", default-features = false, features = ["threading"] }
+imgref = "1"
+rgb = "0.8"

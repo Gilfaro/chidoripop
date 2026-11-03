@@ -1,0 +1,51 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/core",
+    "crates/capture",
+    "crates/ocr-oneocr",
+    "crates/ocr-screenai",
+    "crates/ocr-ppocr",
+    "crates/anki",
+    "crates/ipc",
+    "app",
+    "bench",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/Gilfaro/chidoripop"
+
+[workspace.dependencies]
+chidoripop-core = { path = "crates/core" }
+chidoripop-capture = { path = "crates/capture" }
+chidoripop-ocr-oneocr = { path = "crates/ocr-oneocr" }
+chidoripop-ocr-screenai = { path = "crates/ocr-screenai" }
+chidoripop-ocr-ppocr = { path = "crates/ocr-ppocr" }
+chidoripop-anki = { path = "crates/anki" }
+chidoripop-ipc = { path = "crates/ipc" }
+
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1.1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+libloading = "0.9"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+fast_image_resize = "6"
+windows = "0.62"
+dirs = "7"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# Image math in debug builds is painfully slow otherwise.
+[profile.dev.package."*"]
+opt-level = 2
