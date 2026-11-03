@@ -19,6 +19,7 @@
   let frameId = null;
   let popupShown = false;
   let interactive = false;
+  let wheel = false;
   let pointer = null;
   let toastTimer = null;
 
@@ -77,6 +78,12 @@
     const overPopup = !!el && el !== document.documentElement && el !== document.body
       && el !== textRoot && !textRoot.contains(el) && el !== toastEl;
     setInteractive(overText || overPopup || popupShown);
+    // Over a popup the wheel scrolls it (the host keeps it from the game).
+    const wantWheel = overPopup && popupShown;
+    if (wantWheel !== wheel) {
+      wheel = wantWheel;
+      send({ type: "wheel", on: wheel });
+    }
   }
 
   // Toasts go in the bottom-right corner of the window being captured.
@@ -101,6 +108,8 @@
   }
 
   window.addEventListener("mousemove", e => update(e.clientX, e.clientY), { passive: true });
+  // Entering the popup's frame: the page gets no mousemove inside it.
+  window.addEventListener("mouseover", e => update(e.clientX, e.clientY), { passive: true });
   document.addEventListener("mouseleave", () => update(null, null));
 
   window.addEventListener("hachidori-popup-shown", () => {

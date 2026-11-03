@@ -477,6 +477,7 @@ impl App {
             o.set_visible(on);
             if !on {
                 o.set_click_through(true);
+                chidoripop::wheelcapture::set(false, 0);
             }
         }
         if let Some(ws) = &self.ws {
@@ -550,6 +551,16 @@ impl App {
                 #[cfg(feature = "webview")]
                 if let Some(o) = &mut self.overlay {
                     o.set_click_through(!on);
+                    if !on {
+                        chidoripop::wheelcapture::set(false, 0);
+                    }
+                }
+            }
+            FromOverlay::Wheel { on } => {
+                tracing::debug!("popup wheel: {on}");
+                #[cfg(feature = "webview")]
+                if let Some(o) = &self.overlay {
+                    chidoripop::wheelcapture::set(on && o.visible(), o.raw_hwnd());
                 }
             }
             FromOverlay::Note {

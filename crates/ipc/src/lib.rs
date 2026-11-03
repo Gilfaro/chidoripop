@@ -63,6 +63,11 @@ pub enum FromOverlay {
     Interactive {
         on: bool,
     },
+    /// The pointer is over a Hachidori popup: its wheel should scroll the
+    /// popup, not the game.
+    Wheel {
+        on: bool,
+    },
     /// Hachidori confirmed a note write (patched `anki-content.js` hook).
     Note {
         note_id: i64,

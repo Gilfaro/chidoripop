@@ -8,4 +8,6 @@ pub mod picker;
 pub mod target;
 #[cfg(feature = "webview")]
 pub mod webview;
+#[cfg(feature = "webview")]
+pub mod wheelcapture;
 pub mod ws;

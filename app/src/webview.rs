@@ -277,6 +277,11 @@ impl Overlay {
         tracing::debug!("click-through {on}: {r:?}");
     }
 
+    /// The overlay's top-level window handle.
+    pub fn raw_hwnd(&self) -> isize {
+        hwnd(&self.window).0 as isize
+    }
+
     pub fn click_through(&self) -> bool {
         self.click_through
     }
