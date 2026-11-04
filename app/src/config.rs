@@ -544,7 +544,10 @@ exe = \"game.exe\"
     fn hosted_relay_overrides_the_api_endpoint_but_is_not_saved() {
         let mut cfg = Config::default();
         cfg.anki.relay_api_url = "http://192.168.1.5:19633".into();
-        assert_eq!(cfg.effective().anki.relay_api_url, "http://192.168.1.5:19633");
+        assert_eq!(
+            cfg.effective().anki.relay_api_url,
+            "http://192.168.1.5:19633"
+        );
         cfg.relay.enabled = true;
         cfg.relay.api_port = 19700;
         assert_eq!(cfg.effective().anki.relay_api_url, "http://127.0.0.1:19700");

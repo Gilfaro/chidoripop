@@ -14,7 +14,10 @@ const RETRY: Duration = Duration::from_secs(10);
 #[derive(Debug, Clone)]
 pub enum RelayEvent {
     /// Listening on `port`; `api` says how the API fared.
-    Listening { port: u16, api: Result<Option<u16>, String> },
+    Listening {
+        port: u16,
+        api: Result<Option<u16>, String>,
+    },
     /// The relay port can't be used (first failure only; it keeps retrying).
     Failed(String),
 }
@@ -61,11 +64,7 @@ impl Drop for RelayHost {
     }
 }
 
-async fn serve(
-    cfg: RelayCfg,
-    mut stopped: watch::Receiver<bool>,
-    events: impl Fn(RelayEvent),
-) {
+async fn serve(cfg: RelayCfg, mut stopped: watch::Receiver<bool>, events: impl Fn(RelayEvent)) {
     let builder = Relay::builder()
         .port(cfg.port)
         .api_port((cfg.api_port != 0).then_some(cfg.api_port))
