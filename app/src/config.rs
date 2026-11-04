@@ -49,6 +49,7 @@ pub struct Config {
     pub overlay: OverlayCfg,
     pub dictionary: DictionaryCfg,
     pub anki: chidoripop_anki::AnkiConfig,
+    pub relay: RelayCfg,
 }
 
 // Re-exported so the config file layout lives in one place.
@@ -280,6 +281,28 @@ impl Default for OverlayCfg {
     }
 }
 
+/// The Hachidori relay run inside chidoripop, in place of the Hachidori
+/// Relay Anki add-on. When enabled, it overrides the endpoints: the overlay
+/// links to this relay and `[anki] relay_api_url` is its API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RelayCfg {
+    pub enabled: bool,
+    /// The relay's WebSocket port (Hachidori Sharing's port).
+    pub port: u16,
+    /// The Yomitan-compatible API port (0 = off).
+    pub api_port: u16,
+}
+impl Default for RelayCfg {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: hachidori_relay::DEFAULT_PORT,
+            api_port: hachidori_relay::DEFAULT_API_PORT,
+        }
+    }
+}
+
 pub fn config_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -299,6 +322,19 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
+    }
+
+    /// The config as the app uses it: a hosted relay replaces the relay
+    /// endpoints. Never saved (the file keeps the user's own values).
+    pub fn effective(&self) -> Self {
+        let mut c = self.clone();
+        if c.relay.enabled {
+            c.anki.relay_api_url = match c.relay.api_port {
+                0 => String::new(),
+                port => format!("http://127.0.0.1:{port}"),
+            };
+        }
+        c
     }
 
     /// Writes the config into the file in place: values that changed are
@@ -502,5 +538,18 @@ exe = \"game.exe\"
             "{text}"
         );
         std::fs::remove_file(p).ok();
+    }
+
+    #[test]
+    fn hosted_relay_overrides_the_api_endpoint_but_is_not_saved() {
+        let mut cfg = Config::default();
+        cfg.anki.relay_api_url = "http://192.168.1.5:19633".into();
+        assert_eq!(cfg.effective().anki.relay_api_url, "http://192.168.1.5:19633");
+        cfg.relay.enabled = true;
+        cfg.relay.api_port = 19700;
+        assert_eq!(cfg.effective().anki.relay_api_url, "http://127.0.0.1:19700");
+        cfg.relay.api_port = 0;
+        assert_eq!(cfg.effective().anki.relay_api_url, "");
+        assert_eq!(cfg.anki.relay_api_url, "http://192.168.1.5:19633");
     }
 }

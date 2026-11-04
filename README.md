@@ -28,7 +28,7 @@ It is built to stay out of the way on a weak laptop: near-zero CPU while idle, n
    Only engines whose files are present appear in the menu.
 4. Focus your game and press **Ctrl+Shift+W** to target it, then **Ctrl+Shift+Q** to read it, or **Ctrl+Shift+A** to re-read automatically whenever the text changes.
 
-**Needs:** Windows 10 2004 or later with the WebView2 runtime (it comes with Edge). For mining: Anki with [AnkiConnect](https://ankiweb.net/shared/info/2055492159), the Hachidori Relay add-on, and Hachidori in your browser, which the overlay links to on first start so your dictionaries and settings carry over.
+**Needs:** Windows 10 2004 or later with the WebView2 runtime (it comes with Edge). For mining: Anki with [AnkiConnect](https://ankiweb.net/shared/info/2055492159), the Hachidori Relay add-on (or `[relay] enabled = true`, see [Config](#config)), and Hachidori in your browser, which the overlay links to on first start so your dictionaries and settings carry over.
 
 # What it does
 
@@ -108,7 +108,14 @@ screenshot_area = "window"   # window | capture (only the read area)
 
 [overlay]
 debug = false                # draw the OCR boxes (tray: Show OCR boxes)
+
+[relay]
+enabled = false              # host the Hachidori relay in chidoripop instead of the Anki add-on
+port = 8771                  # Sharing port (set the same one in your browser's Hachidori)
+api_port = 19633             # Yomitan API port, 0 = off
 ```
+
+`[relay] enabled = true` runs the Hachidori relay ([hachidori-relay](https://github.com/Gilfaro/hachidori-relay)) inside chidoripop, so the Hachidori Relay Anki add-on isn't needed for lookups. It then overrides the endpoints: chidoripop links to `127.0.0.1:<port>` and finds the screenshot field through `http://127.0.0.1:<api_port>` instead of `[anki] relay_api_url`. The tray menu shows whether it's running at the top. If the port is busy (for example, the add-on is running too), it tries again every 10 s.
 
 `[vocr] vertical` picks the recognizer for vertical lines. PP-OCR's recognizer had a 4.7 % character error rate on vertical VN frames, compared with 25 % for meiki's.
 

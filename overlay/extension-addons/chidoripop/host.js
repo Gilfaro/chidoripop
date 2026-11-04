@@ -8,6 +8,7 @@
 //    config.toml's [dictionary] options (local to this copy, never shared).
 // Replies go back through the host transport (WebView2: window.ipc).
 import { chromeOffscreenSupported, ensureChromeOffscreen } from "../chrome-offscreen.js";
+import { parseLinkAddress } from "../sharing-protocol.js";
 
 const SHARING_TARGET = "hachidori-sharing";
 const WORKER_TARGET = "hoshidicts-worker";
@@ -37,10 +38,17 @@ const api = {
     const s = await sharingStatus();
     return { linked: s?.client?.linked === true, enabled: s?.enabled ?? null, connected: s?.connected ?? null };
   },
-  async ensureLinked() {
+  // `port`: chidoripop.exe hosts the relay on this port ([relay] in
+  // config.toml), so link there even if linked elsewhere. Without it, keep
+  // any link, else look on this computer's default port.
+  async ensureLinked(port = null) {
+    const address = port ? `127.0.0.1:${port}` : "";
     const s = await sharingStatus();
-    if (s?.client?.linked === true) return { linked: true, changed: false };
-    const probe = await send("hd_sharing_client_probe", { address: "" });
+    const target = port ? parseLinkAddress(address).address : null;
+    if (s?.client?.linked === true && (target === null || s.client.address === target)) {
+      return { linked: true, changed: false };
+    }
+    const probe = await send("hd_sharing_client_probe", { address });
     if (!probe.ok) return { linked: false, changed: false, error: probe.error || "no sharing Hachidori was found" };
     const link = await send("hd_sharing_client_link", { address: probe.address });
     if (!link.ok) return { linked: false, changed: false, error: link.error || "linking failed" };

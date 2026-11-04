@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/Gilfaro/chidoripop"
@@ -30,7 +30,7 @@ chidoripop-ipc = { path = "crates/ipc" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = "1.1"
+toml = "1.2"
 toml_edit = "0.25"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -39,6 +39,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 fast_image_resize = "6"
 windows = "0.62"
 dirs = "7"
+# The Hachidori relay, hosted when [relay] is enabled (library only, no CLI).
+hachidori-relay = { git = "https://github.com/Gilfaro/hachidori-relay", rev = "dbc137ef34514e89ce3ba47b613f76b8ee1f58cb", default-features = false }
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 
 [profile.release]
 opt-level = 3

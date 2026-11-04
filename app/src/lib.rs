@@ -5,6 +5,7 @@ pub mod engines;
 pub mod keycapture;
 pub mod models;
 pub mod picker;
+pub mod relay;
 pub mod target;
 #[cfg(feature = "webview")]
 pub mod webview;

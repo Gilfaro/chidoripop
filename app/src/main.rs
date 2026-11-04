@@ -6,6 +6,7 @@ use anyhow::Result;
 use chidoripop::config::{self, Config, EngineKind, OverlayHost, Target};
 use chidoripop::controller::{Cmd, Controller, Sink};
 use chidoripop::keycapture::{self, Captured};
+use chidoripop::relay::{RelayEvent, RelayHost};
 use chidoripop::{models, picker, target};
 use chidoripop_capture::ScreenRect;
 use chidoripop_ipc::{FromOverlay, ToOverlay};
@@ -39,6 +40,8 @@ enum Ev {
     CursorHit,
     /// A model download finished (tray: OCR engine > Download ...).
     Downloaded(EngineKind, Result<(), String>),
+    /// News from the hosted Hachidori relay ([relay] in config.toml).
+    Relay(RelayEvent),
 }
 
 /// Watches the cursor on its own thread while text is hoverable and the
@@ -180,6 +183,10 @@ fn rebind_text(a: Action, hk: &config::Hotkeys) -> String {
 }
 
 struct Menus {
+    root: Menu,
+    /// "Relay: …" status line at the top, shown while [relay] is enabled.
+    relay: MenuItem,
+    relay_sep: PredefinedMenuItem,
     capture: MenuItem,
     region: MenuItem,
     window: MenuItem,
@@ -349,6 +356,10 @@ struct App {
     /// Linked to the sharing Hachidori: the overlay page warms its popup
     /// (one hidden lookup) whenever it (re)loads.
     hachidori_linked: bool,
+    /// The hosted Hachidori relay, while [relay] is enabled.
+    relay: Option<RelayHost>,
+    /// The relay status line is in the tray menu.
+    relay_shown: bool,
     host_attempts: u32,
     /// Glyph boxes in screen px, for the click-through hit test.
     hit: Vec<[f32; 4]>,
@@ -636,7 +647,7 @@ impl App {
                 if let Some(o) = &self.overlay {
                     o.reload_page();
                 }
-                self.bridge("ensureLinked", serde_json::json!([]), Pending::Link);
+                self.link();
                 self.push_dictionary_options();
             }
             return;
@@ -752,8 +763,11 @@ impl App {
                     self.post(&ToOverlay::Options {
                         debug: self.cfg.overlay.debug,
                     });
-                    let _ = self.tx.send(Cmd::Reload(Box::new(c)));
+                    let _ = self.tx.send(Cmd::Reload(Box::new(c.effective())));
                     self.push_dictionary_options();
+                    if self.apply_relay() && self.host_ready {
+                        self.link();
+                    }
                     self.apply_hotkeys();
                     self.refresh_engines();
                     self.toast("config reloaded");
@@ -953,6 +967,90 @@ impl App {
         failed
     }
 
+    /// Links chidoripop's Hachidori to the sharing one: through the hosted
+    /// relay when [relay] is enabled, else the one on this computer's
+    /// default port (the Anki add-on's).
+    fn link(&mut self) {
+        let port = self.cfg.relay.enabled.then_some(self.cfg.relay.port);
+        self.bridge("ensureLinked", serde_json::json!([port]), Pending::Link);
+    }
+
+    /// Starts, restarts or stops the hosted relay to match [relay].
+    /// Returns whether it changed.
+    fn apply_relay(&mut self) -> bool {
+        let want = self.cfg.relay.enabled.then(|| self.cfg.relay.clone());
+        if want.as_ref() == self.relay.as_ref().map(|r| r.cfg()) {
+            return false;
+        }
+        // Dropping joins the relay thread, so the port is free again.
+        self.relay = None;
+        let Some(cfg) = want else {
+            tracing::info!("relay: off");
+            self.set_relay_status(None);
+            return true;
+        };
+        self.set_relay_status(Some(format!("Relay: starting on port {}…", cfg.port)));
+        let p = self.proxy.clone();
+        match RelayHost::start(cfg.clone(), move |e| {
+            let _ = p.send_event(Ev::Relay(e));
+        }) {
+            Ok(r) => self.relay = Some(r),
+            Err(e) => {
+                tracing::error!("relay: {e}");
+                self.set_relay_status(Some("Relay: failed to start".into()));
+                self.toast(format!("relay: {e}"));
+            }
+        }
+        true
+    }
+
+    fn on_relay(&mut self, e: RelayEvent) {
+        if self.relay.is_none() {
+            return; // from a relay that was just stopped
+        }
+        match e {
+            RelayEvent::Listening { port, api } => {
+                let status = match &api {
+                    Ok(Some(a)) => format!("Relay: on (port {port}, API {a})"),
+                    Ok(None) => format!("Relay: on (port {port}, API off)"),
+                    Err(_) => format!("Relay: on (port {port}), API port busy"),
+                };
+                self.set_relay_status(Some(status));
+                if let Err(why) = api {
+                    self.toast(format!("relay API: {why}"));
+                }
+                if self.host_ready {
+                    self.link();
+                }
+            }
+            RelayEvent::Failed(why) => {
+                let port = self.cfg.relay.port;
+                self.set_relay_status(Some(format!("Relay: port {port} busy, retrying")));
+                self.toast(format!("relay: {why}; retrying every 10 s"));
+            }
+        }
+    }
+
+    /// Shows (Some) or removes (None) the tray's relay status line.
+    fn set_relay_status(&mut self, text: Option<String>) {
+        let m = &self.menus;
+        match text {
+            Some(t) => {
+                m.relay.set_text(t);
+                if !self.relay_shown {
+                    let _ = m.root.prepend_items(&[&m.relay, &m.relay_sep]);
+                    self.relay_shown = true;
+                }
+            }
+            None if self.relay_shown => {
+                let _ = m.root.remove(&m.relay);
+                let _ = m.root.remove(&m.relay_sep);
+                self.relay_shown = false;
+            }
+            None => {}
+        }
+    }
+
     fn sync_menus(&self) {
         self.menus.auto.set_checked(self.cfg.auto.enabled);
         self.menus.debug.set_checked(self.cfg.overlay.debug);
@@ -1041,6 +1139,9 @@ fn build_menus(cfg: &Config) -> (Menu, Menus) {
     let menu = Menu::new();
     let hk = &cfg.hotkeys;
     let m = Menus {
+        root: menu.clone(),
+        relay: MenuItem::new("Relay", false, None),
+        relay_sep: PredefinedMenuItem::separator(),
         capture: MenuItem::new(with_key("Capture now", &hk.capture), true, None),
         region: MenuItem::new(with_key("Pick region…", &hk.pick_region), true, None),
         window: MenuItem::new("Use last active window", true, None),
@@ -1203,7 +1304,7 @@ fn main() {
 
     let (tx, rx) = channel();
     {
-        let c = Controller::new(cfg.clone(), ProxySink(proxy.clone()));
+        let c = Controller::new(cfg.effective(), ProxySink(proxy.clone()));
         std::thread::Builder::new()
             .name("ocr".into())
             .spawn(move || c.run(rx))
@@ -1256,6 +1357,8 @@ fn main() {
         next_bridge: 1,
         host_ready: false,
         hachidori_linked: false,
+        relay: None,
+        relay_shown: false,
         host_attempts: 0,
         hit: Vec::new(),
         cursor: CursorWatch::default(),
@@ -1279,6 +1382,7 @@ fn main() {
                     .map_err(|e| tracing::error!("tray: {e}"))
                     .ok();
                 app.refresh_engines();
+                app.apply_relay();
                 if let Some(n) = app.startup_note.take() {
                     app.toast(n);
                 }
@@ -1348,6 +1452,7 @@ fn main() {
                 Ev::Host(json) => app.on_host(&json),
                 Ev::Rebind(a, c) => app.finish_rebind(a, c),
                 Ev::Downloaded(k, r) => app.finish_download(k, r),
+                Ev::Relay(e) => app.on_relay(e),
                 Ev::Hotkey(id) => {
                     if let Some(a) = app.hotkeys.get(&id).copied() {
                         app.action(a);
@@ -1358,6 +1463,7 @@ fn main() {
                         if let Some(mut c) = app.electron.take() {
                             let _ = c.kill();
                         }
+                        app.relay = None;
                         let _ = app.tx.send(Cmd::Quit);
                         *flow = ControlFlow::Exit;
                         return;
