@@ -13,6 +13,8 @@ pub enum EngineKind {
     ScreenAi,
     PpOcr,
     Meiki,
+    /// meiki's detector + vita-vn-ocr's VOCR recognizer.
+    Vocr,
 }
 
 impl std::str::FromStr for EngineKind {
@@ -23,7 +25,8 @@ impl std::str::FromStr for EngineKind {
             "screenai" | "screen_ai" => Ok(Self::ScreenAi),
             "ppocr" | "pp-ocr" | "onnx" => Ok(Self::PpOcr),
             "meiki" | "meikiocr" => Ok(Self::Meiki),
-            _ => anyhow::bail!("unknown engine {s:?} (oneocr, screenai, ppocr, meiki)"),
+            "vocr" | "vita-vn-ocr" => Ok(Self::Vocr),
+            _ => anyhow::bail!("unknown engine {s:?} (oneocr, screenai, ppocr, meiki, vocr)"),
         }
     }
 }
@@ -41,15 +44,17 @@ pub struct Config {
     pub screenai: ScreenAiCfg,
     pub ppocr: chidoripop_ppocr_cfg::PpOcrConfig,
     pub meiki: chidoripop_ppocr_cfg::MeikiConfig,
+    pub vocr: chidoripop_ppocr_cfg::VocrConfig,
     pub layout: LayoutOptions,
     pub overlay: OverlayCfg,
+    pub dictionary: DictionaryCfg,
     pub anki: chidoripop_anki::AnkiConfig,
 }
 
 // Re-exported so the config file layout lives in one place.
 #[cfg(feature = "ppocr")]
 mod chidoripop_ppocr_cfg {
-    pub use chidoripop_ocr_ppocr::{MeikiConfig, PpOcrConfig};
+    pub use chidoripop_ocr_ppocr::{MeikiConfig, PpOcrConfig, VocrConfig};
 }
 #[cfg(not(feature = "ppocr"))]
 mod chidoripop_ppocr_cfg {
@@ -57,6 +62,8 @@ mod chidoripop_ppocr_cfg {
     pub struct PpOcrConfig {}
     #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
     pub struct MeikiConfig {}
+    #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+    pub struct VocrConfig {}
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -215,6 +222,39 @@ pub enum OverlayHost {
     None,
 }
 
+/// Options of chidoripop's own Hachidori copy. They stay local to it: the
+/// linked (sharing) Hachidori keeps its own.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DictionaryCfg {
+    /// How long the cursor must rest on a word inside a dictionary popup
+    /// before it opens a nested popup, so that moving the mouse across a
+    /// popup doesn't open others. Hachidori's own default is 0.
+    pub definition_scan_delay_ms: u32,
+    /// Popup size (Hachidori's limits: 280–1200 × 200–900).
+    pub popup_width_px: u32,
+    pub popup_height_px: u32,
+}
+impl Default for DictionaryCfg {
+    fn default() -> Self {
+        Self {
+            definition_scan_delay_ms: 500,
+            popup_width_px: 560,
+            popup_height_px: 650,
+        }
+    }
+}
+impl DictionaryCfg {
+    /// The Hachidori options patch (its `reader-options.js` names).
+    pub fn options(&self) -> serde_json::Value {
+        serde_json::json!({
+            "definitionScanDelayMs": self.definition_scan_delay_ms.min(5000),
+            "popupWidthPx": self.popup_width_px.clamp(280, 1200),
+            "popupHeightPx": self.popup_height_px.clamp(200, 900),
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OverlayCfg {
@@ -261,11 +301,206 @@ impl Config {
         }
     }
 
+    /// Writes the config into the file in place: values that changed are
+    /// replaced, keys and sections it lacks are added, and the user's
+    /// comments, order and formatting are kept.
     pub fn save(&self, path: &Path) -> Result<()> {
+        self.write_merged(path, true).map(|_| ())
+    }
+
+    /// Adds the keys and sections the file lacks (with their defaults), so a
+    /// config from an older version shows the new options. Values already in
+    /// the file are left alone. Returns whether the file changed.
+    pub fn add_missing(&self, path: &Path) -> Result<bool> {
+        self.write_merged(path, false)
+    }
+
+    fn write_merged(&self, path: &Path, overwrite: bool) -> Result<bool> {
+        let fresh = toml::to_string_pretty(self)?;
+        let old = match std::fs::read_to_string(path) {
+            Ok(t) => Some(t),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        let text = match old.as_deref().map(str::parse::<toml_edit::DocumentMut>) {
+            Some(Ok(mut doc)) => {
+                let fresh: toml_edit::DocumentMut = fresh.parse()?;
+                let mut next = max_position(doc.as_table()) + 1;
+                merge_table(doc.as_table_mut(), fresh.as_table(), overwrite, &mut next);
+                doc.to_string()
+            }
+            // Unreadable TOML: only a save replaces it (load reports the error).
+            Some(Err(_)) if !overwrite => return Ok(false),
+            _ => fresh,
+        };
+        if old.as_deref() == Some(text.as_str()) {
+            return Ok(false);
+        }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(path, toml::to_string_pretty(self)?)?;
-        Ok(())
+        std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))?;
+        Ok(true)
+    }
+}
+
+/// The largest section position in `t` (sections are printed in that order).
+fn max_position(t: &toml_edit::Table) -> isize {
+    t.iter()
+        .filter_map(|(_, item)| item.as_table())
+        .map(|sub| sub.position().unwrap_or(0).max(max_position(sub)))
+        .max()
+        .unwrap_or(0)
+}
+
+/// A value without its surrounding whitespace and comment, for comparing.
+fn bare(v: &toml_edit::Value) -> String {
+    let mut v = v.clone();
+    v.decor_mut().clear();
+    v.to_string()
+}
+
+/// Merges `fresh` (the serialized config) into the user's table `user`.
+/// Missing keys are appended; new sections go after the existing ones.
+/// With `overwrite`, values that differ are replaced (keeping the comment
+/// beside them) and keys `fresh` no longer has (an option set back to
+/// unset) are removed.
+fn merge_table(
+    user: &mut toml_edit::Table,
+    fresh: &toml_edit::Table,
+    overwrite: bool,
+    next: &mut isize,
+) {
+    use toml_edit::Item;
+    for (key, item) in fresh.iter() {
+        match (user.get_mut(key), item) {
+            (Some(Item::Table(u)), Item::Table(f)) => merge_table(u, f, overwrite, next),
+            (Some(Item::Value(u)), Item::Value(f)) => {
+                if overwrite && bare(u) != bare(f) {
+                    let decor = u.decor().clone();
+                    *u = f.clone();
+                    *u.decor_mut() = decor;
+                }
+            }
+            (Some(u), f) => {
+                if overwrite && u.to_string() != f.to_string() {
+                    *u = f.clone();
+                }
+            }
+            (None, Item::Table(f)) => {
+                let mut t = f.clone();
+                renumber(&mut t, next);
+                user.insert(key, Item::Table(t));
+            }
+            (None, f) => {
+                let mut f = f.clone();
+                if let Some(v) = f.as_value_mut() {
+                    v.decor_mut().clear();
+                }
+                user.insert(key, f);
+            }
+        }
+    }
+    if overwrite {
+        let gone: Vec<String> = user
+            .iter()
+            .filter(|(k, _)| !fresh.contains_key(k))
+            .map(|(k, _)| k.to_string())
+            .collect();
+        for k in gone {
+            user.remove(&k);
+        }
+    }
+}
+
+/// Places a new section (and its subsections) after all existing ones.
+fn renumber(t: &mut toml_edit::Table, next: &mut isize) {
+    t.set_position(Some(*next));
+    *next += 1;
+    for (_, item) in t.iter_mut() {
+        if let Some(sub) = item.as_table_mut() {
+            renumber(sub, next);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str, text: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("chidoripop-{name}-{}.toml", std::process::id()));
+        std::fs::write(&p, text).unwrap();
+        p
+    }
+
+    const OLD: &str = "# my settings\n[general]\nengine = \"screenai\" # the good one\n\n[target]\nkind = \"window\"\nexe = \"game.exe\"\n";
+
+    #[test]
+    fn add_missing_keeps_the_file_and_appends_new_options() {
+        let p = tmp("add", OLD);
+        let cfg = Config::load(&p).unwrap();
+        assert!(cfg.add_missing(&p).unwrap());
+        let text = std::fs::read_to_string(&p).unwrap();
+        // The user's lines, comments and section order stay; new keys join
+        // their section, new sections follow.
+        assert!(
+            text.starts_with(
+                "# my settings
+[general]
+engine = \"screenai\" # the good one
+"
+            ),
+            "{text}"
+        );
+        let (general, target) = (
+            text.find("[general]").unwrap(),
+            text.find("[target]").unwrap(),
+        );
+        assert!(general < target && target < text.find("[dictionary]").unwrap());
+        assert!(text.contains(
+            "[target]
+kind = \"window\"
+exe = \"game.exe\"
+"
+        ));
+        assert!(text.contains("[dictionary]") && text.contains("definition_scan_delay_ms = 500"));
+        assert!(text.contains("preload_engine"), "new key in an old section");
+        // Already complete: nothing to do, and it still parses to the same config.
+        assert!(!cfg.add_missing(&p).unwrap());
+        let again = Config::load(&p).unwrap();
+        assert_eq!(
+            toml::to_string(&again).unwrap(),
+            toml::to_string(&cfg).unwrap()
+        );
+        std::fs::remove_file(p).ok();
+    }
+
+    #[test]
+    fn save_changes_values_in_place() {
+        let p = tmp("save", OLD);
+        let mut cfg = Config::load(&p).unwrap();
+        cfg.target = Target::Window {
+            title: None,
+            exe: Some("other.exe".into()),
+            rect: None,
+        };
+        cfg.general.engine = EngineKind::OneOcr;
+        cfg.save(&p).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(
+            text.starts_with("# my settings\n[general]\nengine = \"oneocr\" # the good one\n"),
+            "{text}"
+        );
+        assert!(text.contains("exe = \"other.exe\""));
+        // Another target kind: the old one's keys go.
+        cfg.target = Target::Foreground;
+        cfg.save(&p).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(
+            text.contains("kind = \"foreground\"") && !text.contains("exe ="),
+            "{text}"
+        );
+        std::fs::remove_file(p).ok();
     }
 }

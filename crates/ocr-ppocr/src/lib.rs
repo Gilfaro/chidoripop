@@ -7,8 +7,11 @@
 
 mod db;
 mod meiki;
+mod textspot;
+mod vocr;
 
 pub use meiki::{Meiki, MeikiConfig, MeikiRecognizer};
+pub use vocr::{VocrConfig, VocrDetector, VocrVertical};
 
 use anyhow::{Context, Result, anyhow, bail};
 use chidoripop_core::{BgraImage, Glyph, Line, OcrEngine, OcrResult, Quad, Rect};
@@ -146,6 +149,25 @@ pub fn meiki_models_present(cfg: &MeikiConfig, onnx: &PpOcrConfig) -> bool {
     locate(cfg.model_dir.as_deref(), "models/meiki")
         .is_ok_and(|d| own.iter().all(|f| present(&d.join(f))))
         && (cfg.recognizer == MeikiRecognizer::Meiki || ppocr_models_present(onnx))
+}
+
+/// The VOCR engine's files: meiki's detector and vertical recognizer, and VOCR's recognizer.
+pub fn vocr_models_present(cfg: &VocrConfig, meiki: &MeikiConfig, onnx: &PpOcrConfig) -> bool {
+    let textspot = cfg.detector == VocrDetector::Textspot;
+    let mut own = Vec::new();
+    if cfg.detector == VocrDetector::Meiki {
+        own.push(&meiki.det_model);
+    }
+    if cfg.vertical == VocrVertical::Meiki {
+        own.push(&meiki.vrec_model);
+    }
+    (own.is_empty()
+        || locate(meiki.model_dir.as_deref(), "models/meiki")
+            .is_ok_and(|d| own.iter().all(|f| present(&d.join(f)))))
+        && locate(cfg.model_dir.as_deref(), "models/vocr").is_ok_and(|d| {
+            present(&d.join(&cfg.rec_model)) && (!textspot || present(&d.join(&cfg.det_model)))
+        })
+        && (cfg.vertical == VocrVertical::Meiki || ppocr_models_present(onnx))
 }
 
 static ORT_ENV: OnceLock<std::result::Result<ort::environment::Environment, String>> =
@@ -446,9 +468,20 @@ impl OcrEngine for PpOcr {
 impl PpOcr {
     /// Recognizes the given line boxes (image pixels).
     pub fn read_boxes(&mut self, img: &BgraImage, boxes: &[[[f32; 2]; 4]]) -> Result<OcrResult> {
+        self.read_boxes_as(img, boxes, None)
+    }
+
+    /// `read_boxes` with each box's orientation given by its detector
+    /// instead of guessed from its aspect ratio.
+    pub(crate) fn read_boxes_as(
+        &mut self,
+        img: &BgraImage,
+        boxes: &[[[f32; 2]; 4]],
+        vert: Option<&[bool]>,
+    ) -> Result<OcrResult> {
         let mut rects = Vec::with_capacity(boxes.len());
         let mut crops = Vec::with_capacity(boxes.len());
-        for b in boxes {
+        for (i, b) in boxes.iter().enumerate() {
             let r = Quad(*b).bounds();
             let (x, y) = (r.x.floor() as i32, r.y.floor() as i32);
             let (w, h) = (
@@ -459,7 +492,10 @@ impl PpOcr {
             if crop.width < 2 || crop.height < 2 {
                 continue;
             }
-            let vertical = crop.height as f32 > crop.width as f32 * self.cfg.vertical_ratio;
+            let vertical = vert.map_or(
+                crop.height as f32 > crop.width as f32 * self.cfg.vertical_ratio,
+                |v| v[i],
+            );
             let crop = if vertical { crop.rotate_ccw() } else { crop };
             rects.push((
                 Rect::new(x as f32, y as f32, w as f32, h as f32),

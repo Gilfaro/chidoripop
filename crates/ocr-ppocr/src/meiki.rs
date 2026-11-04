@@ -4,7 +4,11 @@
 //!
 //! `recognizer = "ppocr"` pairs the meiki detector with the PP-OCR
 //! recognizer (lines longer than 48 characters, or a different trade-off).
+//! The `vocr` engine (`Meiki::with_vocr`) reads horizontal lines with
+//! vita-vn-ocr's VOCR recognizer and vertical ones with meiki's.
 
+use crate::textspot::Textspot;
+use crate::vocr::{Vocr, VocrConfig, VocrDetector, VocrVertical};
 use crate::{Model, PpOcr, PpOcrConfig, environment, locate, ortx, place_glyphs};
 use anyhow::{Context, Result, anyhow, bail};
 use chidoripop_core::{BgraImage, Line, OcrEngine, OcrResult, Quad, Rect};
@@ -63,9 +67,15 @@ impl Default for MeikiConfig {
 }
 
 pub struct Meiki {
-    det: Model,
-    rec: Option<(Model, Model)>,
+    /// meiki's detector, unless textspot replaces it.
+    det: Option<Model>,
+    textspot: Option<Textspot>,
+    rec: Option<Model>,
+    vrec: Option<Model>,
     ppocr: Option<PpOcr>,
+    vocr: Option<Vocr>,
+    /// PP-OCR's recognizer for the VOCR engine's vertical lines.
+    pp_vertical: Option<PpOcr>,
     cfg: MeikiConfig,
 }
 
@@ -91,12 +101,23 @@ struct Cand {
 
 impl Meiki {
     pub fn new(cfg: &MeikiConfig, onnx: &PpOcrConfig) -> Result<Self> {
+        Self::load(cfg, None, onnx)
+    }
+
+    /// meiki's detector, VOCR for horizontal lines, meiki's vertical recognizer.
+    pub fn with_vocr(cfg: &MeikiConfig, vocr: &VocrConfig, onnx: &PpOcrConfig) -> Result<Self> {
+        Self::load(cfg, Some(vocr), onnx)
+    }
+
+    fn load(cfg: &MeikiConfig, vocr: Option<&VocrConfig>, onnx: &PpOcrConfig) -> Result<Self> {
         let runtime = locate(
             onnx.runtime.as_deref(),
             "runtime/chidoripop_onnxruntime.dll",
         )?;
-        let dir = locate(cfg.model_dir.as_deref(), "models/meiki")
-            .context("meiki models missing (run scripts/fetch-models.ps1 -Meiki)")?;
+        let meiki_dir = || {
+            locate(cfg.model_dir.as_deref(), "models/meiki")
+                .context("meiki models missing (run scripts/fetch-models.ps1 -Meiki)")
+        };
         let env = environment(&runtime)?;
         // DirectML (ORT 1.24 / DirectML 1.15) gives wrong output for these
         // D-FINE models (garbage boxes, low scores; 」」」」 from the
@@ -105,27 +126,93 @@ impl Meiki {
             directml: false,
             ..onnx.clone()
         };
-        let det = Model::load(env, &dir.join(&cfg.det_model), &cpu)?;
-        let (rec, ppocr) = match cfg.recognizer {
+        let load =
+            |file: &str| -> Result<Model> { Model::load(env, &meiki_dir()?.join(file), &cpu) };
+        if let Some(v) = vocr {
+            let vdir = locate(v.model_dir.as_deref(), "models/vocr")
+                .context("VOCR model missing (tray → OCR engine → Download)")?;
+            let (det, textspot) = match v.detector {
+                VocrDetector::Meiki => (Some(load(&cfg.det_model)?), None),
+                VocrDetector::Textspot => (
+                    None,
+                    Some(Textspot::load(env, &vdir.join(&v.det_model), &cpu)?),
+                ),
+            };
+            let pp_vertical = v.vertical == VocrVertical::Ppocr;
+            return Ok(Self {
+                det,
+                textspot,
+                rec: None,
+                vrec: if pp_vertical {
+                    None
+                } else {
+                    Some(load(&cfg.vrec_model)?)
+                },
+                ppocr: None,
+                vocr: Some(Vocr::load(env, &vdir.join(&v.rec_model), &cpu)?),
+                pp_vertical: if pp_vertical {
+                    Some(PpOcr::new_rec_only(onnx)?)
+                } else {
+                    None
+                },
+                cfg: cfg.clone(),
+            });
+        }
+        let (rec, vrec, ppocr) = match cfg.recognizer {
             MeikiRecognizer::Meiki => (
-                Some((
-                    Model::load(env, &dir.join(&cfg.rec_model), &cpu)?,
-                    Model::load(env, &dir.join(&cfg.vrec_model), &cpu)?,
-                )),
+                Some(load(&cfg.rec_model)?),
+                Some(load(&cfg.vrec_model)?),
                 None,
             ),
-            MeikiRecognizer::Ppocr => (None, Some(PpOcr::new_rec_only(onnx)?)),
+            MeikiRecognizer::Ppocr => (None, None, Some(PpOcr::new_rec_only(onnx)?)),
         };
         Ok(Self {
-            det,
+            det: Some(load(&cfg.det_model)?),
+            textspot: None,
             rec,
+            vrec,
             ppocr,
+            vocr: None,
+            pp_vertical: None,
             cfg: cfg.clone(),
         })
     }
 
-    /// Line boxes `[x1, y1, x2, y2]` in image pixels, top to bottom.
-    fn detect(&mut self, img: &BgraImage) -> Result<Vec<[f32; 4]>> {
+    /// Line boxes `[x1, y1, x2, y2]` in image pixels, top to bottom, and
+    /// whether each is vertical.
+    fn detect(&mut self, img: &BgraImage) -> Result<(Vec<[f32; 4]>, Vec<bool>)> {
+        if let Some(ts) = &mut self.textspot {
+            let grey: Vec<u8> = img
+                .data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| ((77 * p[2] as u32 + 150 * p[1] as u32 + 29 * p[0] as u32) >> 8) as u8)
+                .collect();
+            let mut found = ts.detect(&grey, img.width as usize, img.height as usize)?;
+            found.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+            // Vertical lines go to meiki's recognizer, which was trained on
+            // meiki's looser boxes: grow textspot's tight ink boxes a little.
+            let pad = (4.0 * img.height as f32 / 544.0).round().max(2.0);
+            let (w, h) = (img.width as f32, img.height as f32);
+            return Ok(found
+                .iter()
+                .map(|b| {
+                    let p = if b.vertical { pad } else { 0.0 };
+                    (
+                        [
+                            (b.x0 - p).max(0.0).floor(),
+                            (b.y0 - p).max(0.0).floor(),
+                            (b.x1 + p).min(w).ceil(),
+                            (b.y1 + p).min(h).ceil(),
+                        ],
+                        b.vertical,
+                    )
+                })
+                .filter(|(b, _)| b[2] - b[0] >= 2.0 && b[3] - b[1] >= 2.0)
+                .unzip());
+        }
+        let det = self.det.as_mut().ok_or_else(|| anyhow!("no detector"))?;
         let (w, h) = (img.width as f32, img.height as f32);
         let scale = (DET_W as f32 / w).min(DET_H as f32 / h);
         let (rw, rh) = (
@@ -139,7 +226,7 @@ impl Meiki {
             (1, 2),
             vec![(DET_W as f32 / scale) as i64, (DET_H as f32 / scale) as i64],
         )?;
-        let outputs = ortx(self.det.session.run(ort::inputs![
+        let outputs = ortx(det.session.run(ort::inputs![
             "images" => ortx(Tensor::from_array(input))?,
             "orig_target_sizes" => ortx(Tensor::from_array(sizes))?,
         ]))?;
@@ -167,18 +254,62 @@ impl Meiki {
             .filter(|b| b[2] - b[0] >= 2.0 && b[3] - b[1] >= 2.0)
             .collect();
         out.sort_by(|a, b| a[1].total_cmp(&b[1]));
-        Ok(out)
+        let vert = out.iter().map(|b| b[3] - b[1] > b[2] - b[0]).collect();
+        Ok((out, vert))
     }
 
-    fn read(&mut self, img: &BgraImage, boxes: &[[f32; 4]]) -> Result<OcrResult> {
+    fn read(&mut self, img: &BgraImage, boxes: &[[f32; 4]], vert: &[bool]) -> Result<OcrResult> {
         let mut result = OcrResult {
             width: img.width,
             height: img.height,
             lines: Vec::new(),
         };
         let (h_lines, v_lines): (Vec<usize>, Vec<usize>) =
-            (0..boxes.len()).partition(|&i| boxes[i][3] - boxes[i][1] <= boxes[i][2] - boxes[i][0]);
+            (0..boxes.len()).partition(|&i| !vert[i]);
         let mut chars: Vec<Vec<Cand>> = (0..boxes.len()).map(|_| Vec::new()).collect();
+        let mut vocr_lines: Vec<(usize, Rect, crate::vocr::VocrLine)> = Vec::new();
+        if let Some(vocr) = &mut self.vocr {
+            // vita-vn-ocr's crops: meiki boxes plus max(2, round(4 H / 544))
+            // px; textspot's tight boxes plus its "k6v4" pad (6 across the
+            // line's ends, 4 above and below, at 544 px).
+            let k = |n: f32| (n * img.height as f32 / 544.0).round_ties_even().max(2.0);
+            let (px, py) = if self.textspot.is_some() {
+                (k(6.0), k(4.0))
+            } else {
+                (k(4.0), k(4.0))
+            };
+            for &i in &h_lines {
+                let b = boxes[i];
+                let x1 = (b[0] - px).floor().max(0.0);
+                let y1 = (b[1] - py).floor().max(0.0);
+                let x2 = (b[2] + px).ceil().min(img.width as f32);
+                let y2 = (b[3] + py).ceil().min(img.height as f32);
+                if x2 - x1 < 2.0 || y2 - y1 < 2.0 {
+                    continue;
+                }
+                let crop = img.crop(x1 as i32, y1 as i32, (x2 - x1) as u32, (y2 - y1) as u32);
+                vocr_lines.push((i, Rect::new(x1, y1, x2 - x1, y2 - y1), vocr.read(&crop)?));
+            }
+        }
+        let h_lines = if self.vocr.is_some() {
+            Vec::new()
+        } else {
+            h_lines
+        };
+        if let Some(pp) = self.pp_vertical.as_mut().filter(|_| !v_lines.is_empty()) {
+            // PP-OCR's recognizer was trained on DB boxes, which are looser.
+            let quads: Vec<[[f32; 2]; 4]> =
+                v_lines.iter().map(|&i| loose_quad(boxes[i], img)).collect();
+            let vert = vec![true; quads.len()];
+            result
+                .lines
+                .extend(pp.read_boxes_as(img, &quads, Some(&vert))?.lines);
+        }
+        let v_lines = if self.pp_vertical.is_some() {
+            Vec::new()
+        } else {
+            v_lines
+        };
         for (lines, vertical) in [(h_lines, false), (v_lines, true)] {
             if lines.is_empty() {
                 continue;
@@ -188,9 +319,32 @@ impl Meiki {
                 self.recognize_chunk(img, chunk, vertical, &mut chars)?;
             }
         }
-        for (i, mut cands) in chars.into_iter().enumerate() {
+        for (i, crop, line) in vocr_lines {
+            if line.chars.iter().all(|(c, _)| c.trim().is_empty()) {
+                continue;
+            }
             let b = boxes[i];
-            let vertical = b[3] - b[1] > b[2] - b[0];
+            let rect = Rect::new(b[0], b[1], b[2] - b[0], b[3] - b[1]);
+            let centers: Vec<(String, f32)> = line
+                .chars
+                .into_iter()
+                .map(|(c, x)| (c, x + crop.x - rect.x))
+                .collect();
+            let quad = Quad([[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]);
+            let mut l = Line::new(
+                centers.iter().map(|(c, _)| c.as_str()).collect::<String>(),
+                quad,
+            );
+            l.confidence = Some(line.conf);
+            l.glyphs = place_glyphs(rect, false, &centers);
+            result.lines.push(l);
+        }
+        for (i, mut cands) in chars.into_iter().enumerate() {
+            if cands.is_empty() {
+                continue;
+            }
+            let b = boxes[i];
+            let vertical = vert[i];
             let accepted = nms(&mut cands);
             let mut text: Vec<char> = accepted.iter().map(|c| c.ch).collect();
             fix_swapped(&mut text);
@@ -234,11 +388,12 @@ impl Meiki {
             fill(&mut input.index_axis_mut(Axis(0), b), &resized, 0, 0);
         }
         let sizes = Array2::from_shape_vec((1, 2), vec![tw as i64, th as i64])?;
-        let (rec, vrec) = self
-            .rec
-            .as_mut()
-            .ok_or_else(|| anyhow!("no meiki recognizer"))?;
-        let model = if vertical { vrec } else { rec };
+        let model = if vertical {
+            self.vrec.as_mut()
+        } else {
+            self.rec.as_mut()
+        }
+        .ok_or_else(|| anyhow!("no meiki recognizer"))?;
         let outputs = ortx(model.session.run(ort::inputs![
             "images" => ortx(Tensor::from_array(input))?,
             "orig_target_sizes" => ortx(Tensor::from_array(sizes))?,
@@ -394,6 +549,18 @@ fn fix_swapped(text: &mut [char]) {
     }
 }
 
+/// A detector box grown by a tenth of its thickness, as PP-OCR's recognizer
+/// expects (DB boxes are looser than meiki's).
+fn loose_quad(b: [f32; 4], img: &BgraImage) -> [[f32; 2]; 4] {
+    let pad = ((b[3] - b[1]).min(b[2] - b[0]) * 0.1).round();
+    let (x1, y1) = ((b[0] - pad).max(0.0), (b[1] - pad).max(0.0));
+    let (x2, y2) = (
+        (b[2] + pad).min(img.width as f32),
+        (b[3] + pad).min(img.height as f32),
+    );
+    [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+}
+
 /// Writes BGR / 255 (the reference feeds OpenCV's BGR array) into a CHW view at (ox, oy).
 fn fill(dst: &mut ndarray::ArrayViewMut3<f32>, img: &BgraImage, ox: usize, oy: usize) {
     let (w, h) = (img.width as usize, img.height as usize);
@@ -409,7 +576,7 @@ fn fill(dst: &mut ndarray::ArrayViewMut3<f32>, img: &BgraImage, ox: usize, oy: u
 
 impl OcrEngine for Meiki {
     fn name(&self) -> &'static str {
-        "meiki"
+        if self.vocr.is_some() { "vocr" } else { "meiki" }
     }
 
     fn recognize(&mut self, img: &BgraImage) -> Result<OcrResult> {
@@ -417,7 +584,7 @@ impl OcrEngine for Meiki {
             bail!("image too small");
         }
         let t = std::time::Instant::now();
-        let boxes = self.detect(img)?;
+        let (boxes, vert) = self.detect(img)?;
         tracing::debug!(
             "meiki det: {} lines in {} ms",
             boxes.len(),
@@ -425,20 +592,9 @@ impl OcrEngine for Meiki {
         );
         if let Some(pp) = &mut self.ppocr {
             // PP-OCR's recognizer was trained on DB boxes, which are looser.
-            let quads: Vec<[[f32; 2]; 4]> = boxes
-                .iter()
-                .map(|b| {
-                    let pad = ((b[3] - b[1]).min(b[2] - b[0]) * 0.1).round();
-                    let (x1, y1) = ((b[0] - pad).max(0.0), (b[1] - pad).max(0.0));
-                    let (x2, y2) = (
-                        (b[2] + pad).min(img.width as f32),
-                        (b[3] + pad).min(img.height as f32),
-                    );
-                    [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
-                })
-                .collect();
+            let quads: Vec<[[f32; 2]; 4]> = boxes.iter().map(|&b| loose_quad(b, img)).collect();
             return pp.read_boxes(img, &quads);
         }
-        self.read(img, &boxes)
+        self.read(img, &boxes, &vert)
     }
 }

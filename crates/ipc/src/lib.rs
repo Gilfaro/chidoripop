@@ -45,6 +45,8 @@ pub enum ToOverlay {
     Visible {
         on: bool,
     },
+    /// Render one hidden popup so its fonts load before the first hover.
+    WarmPopup,
     /// Call `popupBridge(id, name, args)` in the extension host page
     /// (Electron host; WebView2 evaluates it directly).
     BridgeCall {

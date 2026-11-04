@@ -107,19 +107,23 @@
     toastTimer = setTimeout(() => { toastEl.hidden = true; }, 3500);
   }
 
-  window.addEventListener("mousemove", e => update(e.clientX, e.clientY), { passive: true });
+  // Real pointer only: the popup warm-up's synthetic events must not
+  // make the window take the mouse.
+  window.addEventListener("mousemove", e => { if (e.isTrusted) update(e.clientX, e.clientY); }, { passive: true });
   // Entering the popup's frame: the page gets no mousemove inside it.
-  window.addEventListener("mouseover", e => update(e.clientX, e.clientY), { passive: true });
+  window.addEventListener("mouseover", e => { if (e.isTrusted) update(e.clientX, e.clientY); }, { passive: true });
   document.addEventListener("mouseleave", () => update(null, null));
 
   window.addEventListener("hachidori-popup-shown", () => {
-    log("popup shown");
     popupShown = true;
+    if (warming) return;
+    log("popup shown");
     setInteractive(true);
   });
   window.addEventListener("hachidori-popup-hidden", () => {
-    log("popup hidden");
     popupShown = false;
+    if (warming) return;
+    log("popup hidden");
     if (pointer) update(pointer.x, pointer.y);
     else setInteractive(false);
   });
@@ -145,6 +149,7 @@
       case "clear": clear(); break;
       case "options": document.body.classList.toggle("debug", !!msg.debug); break;
       case "toast": toast(msg.text); break;
+      case "warm_popup": warmPopup(); break;
       case "open_external_result":
         window.dispatchEvent(new CustomEvent("hachidori-open-external-result",
           { detail: { requestId: msg.request_id, ok: msg.ok, error: msg.error ?? undefined } }));
@@ -157,5 +162,59 @@
   };
 
   window.addEventListener("error", e => log(`page error: ${e.message}`));
+  // Popup warm-up. The first popup loads every font face, size and fallback
+  // it uses, and with a large installed CJK collection (NotoSansCJK.ttc is
+  // 117 MB, re-read per face and size) that took 2-3 s of a core on the
+  // first hover. chidoripop.exe asks for this once Hachidori is linked: one
+  // word on hidden text is looked up, the popup renders while the page is
+  // transparent, and is dismissed again. The page's own pointer logic
+  // ignores these synthetic events, so the window never takes the mouse.
+  let warming = false;
+  let warmDone = false;
+  function warmPopup() {
+    if (warmDone || popupShown || interactive) return;
+    warmDone = true;
+    warming = true;
+    const started = performance.now();
+    const root = document.documentElement;
+    root.style.opacity = "0";
+    const el = document.createElement("span");
+    el.textContent = "引く"; // one word, in nearly every term dictionary
+    el.style.cssText = "position:fixed;left:0;top:0;margin:0;padding:0;font:24px/1 sans-serif;white-space:pre";
+    document.body.append(el);
+    const mouse = (type, target, x, y, button = 0) => target.dispatchEvent(new MouseEvent(type, {
+      bubbles: true, cancelable: true, composed: true, view: window, clientX: x, clientY: y, button, buttons: 0,
+    }));
+    let finished = false;
+    const finish = why => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      window.removeEventListener("hachidori-popup-shown", onShown);
+      el.remove();
+      // Dismiss: a press outside the popup and away from text (button 3,
+      // "back": a left press on text would start a selection instead).
+      mouse("mousedown", document.documentElement, -500, -500, 3);
+      mouse("mouseup", document.documentElement, -500, -500, 3);
+      const restore = () => {
+        clearTimeout(grace);
+        root.style.opacity = "";
+        warming = false;
+        if (pointer) update(pointer.x, pointer.y);
+        else if (!popupShown) setInteractive(false);
+      };
+      const grace = setTimeout(restore, 2000);
+      if (!popupShown) restore();
+      else window.addEventListener("hachidori-popup-hidden", restore, { once: true });
+      log(`popup warm-up: ${why} after ${Math.round(performance.now() - started)} ms`);
+    };
+    // Shown: give its deferred layout (masonry, dictionary styles) a moment.
+    const onShown = () => setTimeout(() => finish("rendered"), 500);
+    window.addEventListener("hachidori-popup-shown", onShown);
+    const timer = setTimeout(() => finish("no popup (not linked, or no result)"), 8000);
+    // Hachidori's content script may still be starting after a reload.
+    setTimeout(() => mouse("mousemove", el, 4, 12), 300);
+  }
+
   send({ type: "ready" });
 })();

@@ -12,6 +12,7 @@ directml = ["ort/directml"]
 chidoripop-core.workspace = true
 anyhow.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 dirs.workspace = true
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "half", "load-dynamic"] }

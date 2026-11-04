@@ -22,7 +22,7 @@ It is built to stay out of the way on a weak laptop: near-zero CPU while idle, n
 1. Download `chidoripop.zip` from the [latest release](https://github.com/Gilfaro/chidoripop/releases/latest) and unzip it anywhere.
 2. Run `chidoripop.exe`. It lives in the tray (the little amber bird).
 3. Pick an OCR engine (tray → **OCR engine**):
-   - **PP-OCR** or **meikiocr:** choose **Download …** in the same menu. The models come from Hugging Face, are checked against fixed checksums and are stored in `%APPDATA%\chidoripop`.
+   - **PP-OCR**, **meikiocr** or **VOCR:** choose **Download …** in the same menu. The models come from Hugging Face and GitHub, are checked against fixed checksums and are stored in `%APPDATA%\chidoripop`.
    - **OneOCR** or **Screen AI:** these are Microsoft's and Google's own engines and can't be redistributed. Set them up with [owocr's instructions](https://github.com/AuroraWright/owocr); chidoripop finds them in the same place owocr does.
 
    Only engines whose files are present appear in the menu.
@@ -52,8 +52,9 @@ The overlay never takes focus from the game, is click-through except over text, 
 | **Screen AI** | Google Chrome's OCR, set up via owocr | Fast to load. |
 | **PP-OCR** | [PP-OCRv6_manga](https://huggingface.co/Kellenok/PP-OCRv6_manga) (Apache-2.0), downloaded from the tray | Good on manga and stylized text; optional DirectML GPU mode. |
 | **meikiocr** | [meiki](https://huggingface.co/rtr46) (LGPL-3.0), downloaded from the tray | Trained on game text. |
+| **VOCR** | [vita-vn-ocr](https://github.com/bee-san/vita-vn-ocr)'s VOCR6.2-L recognizer (GPL-3.0-or-later, weights for non-commercial use only) with meiki's detector, downloaded from the tray | Trained on visual-novel dialogue; about twice as fast as meikiocr. VOCR reads only horizontal lines, so vertical lines go to PP-OCR's recognizer (downloaded with it). |
 
-PP-OCR and meikiocr run on [ONNX Runtime](https://onnxruntime.ai) (MIT), which is downloaded with them. Switching engines re-reads the current text with the new one.
+PP-OCR, meikiocr and VOCR run on [ONNX Runtime](https://onnxruntime.ai) (MIT), which is downloaded with them. Switching engines re-reads the current text with the new one.
 
 # Hotkeys
 
@@ -65,15 +66,15 @@ PP-OCR and meikiocr run on [ONNX Runtime](https://onnxruntime.ai) (MIT), which i
 | Ctrl+Shift+A | Auto-recapture on/off |
 | Ctrl+Shift+H | Show/hide the overlay |
 
-Remap them from the tray: **Hotkeys** → pick the action → press the new combo (Esc cancels, Backspace clears). In most visual novels Ctrl skips text, so Alt or F-key combos are safer.
+Remap them from the tray: **Hotkeys** → pick the action → a small window opens; press the new combo there (Esc cancels, Backspace clears). In most visual novels Ctrl skips text, so Alt or F-key combos are safer.
 
 # Config
 
-Everything lives in `%APPDATA%\chidoripop\config.toml` (tray → **Edit config**, then **Reload config**). It's created with all defaults on first run; the main knobs:
+Everything lives in `%APPDATA%\chidoripop\config.toml` (tray → **Edit config**, then **Reload config**). It's created with all defaults on first run, and after an upgrade new options are added with their defaults. Your values, comments and order are kept, including when chidoripop saves a change itself, such as a picked window. The main knobs:
 
 ```toml
 [general]
-engine = "oneocr"            # oneocr | screenai | ppocr | meiki
+engine = "oneocr"            # oneocr | screenai | ppocr | meiki | vocr
 log = "info"                 # off (no log file at all) | error | warn | info | debug | trace
 
 [target]                     # written by the hotkeys
@@ -92,6 +93,15 @@ furigana_ratio = 0.75        # ruby is thinner than this share of its column
 directml = false             # true: ~3× faster on an iGPU
 threads = 0                  # 0 = all cores
 
+[vocr]
+detector = "meiki"           # meiki | textspot (see below)
+vertical = "ppocr"           # vertical lines: ppocr | meiki (no PP-OCR download)
+
+[dictionary]
+definition_scan_delay_ms = 500   # rest this long on a word in a popup to open a nested popup
+popup_width_px = 560             # 280–1200
+popup_height_px = 650            # 200–900
+
 [anki]
 format = "webp"              # webp | avif
 screenshot_area = "window"   # window | capture (only the read area)
@@ -99,6 +109,10 @@ screenshot_area = "window"   # window | capture (only the read area)
 [overlay]
 debug = false                # draw the OCR boxes (tray: Show OCR boxes)
 ```
+
+`[vocr] vertical` picks the recognizer for vertical lines. PP-OCR's recognizer had a 4.7 % character error rate on vertical VN frames, compared with 25 % for meiki's.
+
+`[vocr] detector = "textspot"` swaps meiki's detector for vita-vn-ocr's research detector, textspot-desktop (v0.5.3-textspot-desktop.1, downloaded on the next **Download …** for VOCR). It finds tight boxes around horizontal dialogue and is about 2.5× faster. On 90 visual-novel frames it had a 0.33 % character error rate, compared with 0.88 % for the default. It suits crop OCR of a horizontal VN textbox, but it was not trained on vertical text and it is weak on manga and dense pages: the error rate was 40 % on vertical VN frames and 30 % on a mixed manga set, compared with 4.7 % and 9.4 % for the default. Upstream marks it "not adopted", and its weights are for non-commercial use only.
 
 With `log = "info"` the log (`%APPDATA%\chidoripop\chidoripop.log`) contains the text that was read; set `log = "off"` to write nothing.
 
@@ -129,7 +143,7 @@ Rust for `x86_64-pc-windows-gnu` (the MSYS2 MINGW64 toolchain; no Visual Studio 
 ```sh
 cargo build --release -p chidoripop     # also puts WebView2Loader.dll next to the exe
 node scripts/prepare-hachidori.mjs      # downloads Hachidori and prepares it for the overlay
-pwsh scripts/fetch-models.ps1 -Meiki    # optional: PP-OCR + meiki models and ONNX Runtime for development
+pwsh scripts/fetch-models.ps1 -Meiki -Vocr   # optional: PP-OCR, meiki and VOCR models and ONNX Runtime for development
 pwsh scripts/package.ps1                # dist/chidoripop.zip, as released
 ```
 
@@ -141,5 +155,6 @@ Releases are built by GitHub Actions from version tags (`v*`).
 - [owocr](https://github.com/AuroraWright/owocr) by AuroraWright, for showing how to use OneOCR and Screen AI.
 - [PP-OCRv6_manga](https://huggingface.co/Kellenok/PP-OCRv6_manga) by Kellenok, built on PaddlePaddle's PP-OCR.
 - [meikiocr](https://huggingface.co/rtr46) by rtr46.
+- [vita-vn-ocr](https://github.com/bee-san/vita-vn-ocr) by bee-san, for the VOCR recognizer.
 
 chidoripop is licensed under the [GPL-3.0-or-later](LICENSE). The release includes a prepared copy of Hachidori (GPL-3.0-or-later); `scripts/prepare-hachidori.mjs` is the exact change made to it.

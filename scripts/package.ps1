@@ -50,7 +50,7 @@ Copy-Item (Join-Path $root "overlay\chidoripop-extension.json") (Join-Path $dist
 $el = Join-Path $dist "overlay\electron"
 New-Item -ItemType Directory -Force $el | Out-Null
 Copy-Item (Join-Path $root "overlay\electron\*") $el -Include package.json, main.js, preload.js
-# No OCR models or ONNX Runtime: PP-OCR and meiki are downloaded from the
+# No OCR models or ONNX Runtime: PP-OCR, meiki and VOCR are downloaded from the
 # tray (OCR engine > Download ...); OneOCR / Screen AI are set up via owocr.
 Copy-Item (Join-Path $root "README.md") $dist -ErrorAction SilentlyContinue
 

@@ -57,6 +57,7 @@ fn parse() -> Result<Args> {
                         EngineKind::ScreenAi,
                         EngineKind::PpOcr,
                         EngineKind::Meiki,
+                        EngineKind::Vocr,
                     ];
                 } else {
                     for e in v.split(',') {

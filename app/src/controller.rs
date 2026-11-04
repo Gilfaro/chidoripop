@@ -220,8 +220,10 @@ impl<S: Sink> Controller<S> {
                         t.elapsed().as_millis()
                     );
                     #[cfg(feature = "ppocr")]
-                    if matches!(want, EngineKind::PpOcr | EngineKind::Meiki)
-                        && self.cfg.ppocr.directml
+                    if matches!(
+                        want,
+                        EngineKind::PpOcr | EngineKind::Meiki | EngineKind::Vocr
+                    ) && self.cfg.ppocr.directml
                     {
                         // DirectML compiles shaders per input shape on first use
                         // (~1–2 s): do it now, on the target's real frame when

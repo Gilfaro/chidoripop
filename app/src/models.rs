@@ -2,7 +2,8 @@
 //!
 //! OneOCR and Screen AI are Microsoft's and Google's own binaries: they are
 //! never shipped or fetched here; owocr's instructions set them up.
-//! PP-OCR (Apache-2.0) and meiki (LGPL-3.0) models, and ONNX Runtime (MIT),
+//! PP-OCR (Apache-2.0), meiki (LGPL-3.0) and VOCR (GPL-3.0-or-later,
+//! weights for non-commercial use) models, and ONNX Runtime (MIT),
 //! are downloaded on request into %APPDATA%\popup, using the curl.exe and
 //! tar.exe that come with Windows 10 and later. Sources are pinned (model
 //! repo commits, the ONNX Runtime wheel from PyPI) and every file's SHA-256
@@ -18,6 +19,11 @@ pub const OWOCR_URL: &str = "https://github.com/AuroraWright/owocr";
 const PPOCR_URL: &str = "https://huggingface.co/Kellenok/PP-OCRv6_manga/resolve/02af751fcea728fba69ee421a95838f3e549daa2";
 const MEIKI_DET_URL: &str = "https://huggingface.co/rtr46/meiki.text.detect.v0/resolve/a9cffa4f60cbf72ddb87edf19c6f98a01cd042e6";
 const MEIKI_REC_URL: &str = "https://huggingface.co/rtr46/meiki.txt.recognition.v0/resolve/a28cf5874dc2438ebb1c86336be26bcec51e3375";
+/// vita-vn-ocr's ONNX recognizers (a GitHub release; its assets are immutable).
+const VOCR_URL: &str = "https://github.com/bee-san/vita-vn-ocr/releases/download/v0.5.1-onnx.2";
+/// textspot-desktop, the opt-in `[vocr] detector = "textspot"`.
+const TEXTSPOT_URL: &str =
+    "https://github.com/bee-san/vita-vn-ocr/releases/download/v0.5.3-textspot-desktop.1";
 
 /// ONNX Runtime 1.31.1: the PyPI wheel (15 MB) carries the same
 /// onnxruntime.dll as the 83 MB GitHub zip.
@@ -26,7 +32,11 @@ const ORT_WHEEL: &str = "https://files.pythonhosted.org/packages/45/b2/793b4051d
 const ORT_WHEEL_SHA256: &str = "ae8a9a351efda685cc59a66226cdefaa37a126c1d66872ca23a2de9425326130";
 
 /// SHA-256 of the files at the pinned commits, by file name.
-const HASHES: [(&str, &str); 6] = [
+const HASHES: [(&str, &str); 10] = [
+    (
+        "textspot_desktop.onnx",
+        "01fe745bf662c136711bafc759e36410a07a12e2c6242a25413b08ab28a1e993",
+    ),
     (
         "manga_det_v0.2.onnx",
         "d132078c46e292b226fb5a2ca52a7612ad319262dfdf493e7d8e3be435295978",
@@ -50,6 +60,18 @@ const HASHES: [(&str, &str); 6] = [
     (
         "meiki.text.rec.v0.vertical.32x480.onnx",
         "2c2a83a23bc3b7e6c63962175f507ecc6c5e85cc174f17bdec37d9bbd0bf895a",
+    ),
+    (
+        "VOCR6.2_L_fast.onnx",
+        "3084fb3bd1332832c872009d869d267d5acd1bd69d26c80f742aa2f31a80c938",
+    ),
+    (
+        "VOCR6.2_N_fast.onnx",
+        "087d4ce2456c7ffd4e532e934421efd0691dd43e8c801ed8ca03f949c8827cc1",
+    ),
+    (
+        "VOCR6.2_S_fast.onnx",
+        "816bdfad4441d67fdcda23e4555fe585649384032a334687eb954bddcc4f1ab1",
     ),
 ];
 
@@ -92,6 +114,11 @@ pub fn available(kind: EngineKind, cfg: &Config) -> bool {
             chidoripop_ocr_ppocr::runtime_present(&cfg.ppocr)
                 && chidoripop_ocr_ppocr::meiki_models_present(&cfg.meiki, &cfg.ppocr)
         }
+        #[cfg(feature = "ppocr")]
+        EngineKind::Vocr => {
+            chidoripop_ocr_ppocr::runtime_present(&cfg.ppocr)
+                && chidoripop_ocr_ppocr::vocr_models_present(&cfg.vocr, &cfg.meiki, &cfg.ppocr)
+        }
         #[allow(unreachable_patterns)]
         _ => false,
     }
@@ -99,7 +126,11 @@ pub fn available(kind: EngineKind, cfg: &Config) -> bool {
 
 /// Engines chidoripop can download itself.
 pub fn downloadable(kind: EngineKind) -> bool {
-    cfg!(feature = "ppocr") && matches!(kind, EngineKind::PpOcr | EngineKind::Meiki)
+    cfg!(feature = "ppocr")
+        && matches!(
+            kind,
+            EngineKind::PpOcr | EngineKind::Meiki | EngineKind::Vocr
+        )
 }
 
 /// Rough download size for the menu text.
@@ -108,6 +139,14 @@ pub fn download_size(kind: EngineKind, cfg: &Config) -> &'static str {
     match (kind, ort) {
         (EngineKind::PpOcr, true) => "38 MB",
         (EngineKind::PpOcr, false) => "23 MB",
+        // VOCR 2.6 MB, meiki's detector 14.5, the vertical recognizer
+        // PP-OCR's 23 (default) or meiki's 12.9; ONNX Runtime 15.
+        (EngineKind::Vocr, ort) => match (vocr_parts(cfg).2, ort) {
+            (true, true) => "55 MB",
+            (true, false) => "40 MB",
+            (false, true) => "45 MB",
+            (false, false) => "30 MB",
+        },
         (_, true) => "61 MB",
         (_, false) => "46 MB",
     }
@@ -141,14 +180,54 @@ pub fn download(kind: EngineKind, cfg: &Config, step: &dyn Fn(&str)) -> Result<(
             files.push((format!("{PPOCR_URL}/{f}"), ppocr_dir.join(f), known_hash(f)));
         }
     };
+    let meiki_dir = cfg
+        .meiki
+        .model_dir
+        .clone()
+        .unwrap_or_else(|| root.join("models").join("meiki"));
     match kind {
         EngineKind::PpOcr => ppocr(&mut files),
-        _ => {
-            let dir = cfg
-                .meiki
+        EngineKind::Vocr => {
+            let m = &cfg.meiki;
+            let textspot = vocr_textspot(cfg);
+            let (meiki_det, meiki_vrec, pp) = vocr_parts(cfg);
+            if meiki_det {
+                files.push((
+                    format!("{MEIKI_DET_URL}/{}", m.det_model),
+                    meiki_dir.join(&m.det_model),
+                    known_hash(&m.det_model),
+                ));
+            }
+            if meiki_vrec {
+                files.push((
+                    format!("{MEIKI_REC_URL}/{}", m.vrec_model),
+                    meiki_dir.join(&m.vrec_model),
+                    known_hash(&m.vrec_model),
+                ));
+            }
+            if pp {
+                ppocr(&mut files);
+            }
+            let vdir = cfg
+                .vocr
                 .model_dir
                 .clone()
-                .unwrap_or_else(|| root.join("models").join("meiki"));
+                .unwrap_or_else(|| root.join("models").join("vocr"));
+            files.push((
+                format!("{VOCR_URL}/{}", vocr_model(cfg)),
+                vdir.join(vocr_model(cfg)),
+                known_hash(vocr_model(cfg)),
+            ));
+            if let Some(det) = textspot {
+                files.push((
+                    format!("{TEXTSPOT_URL}/{det}"),
+                    vdir.join(det),
+                    known_hash(det),
+                ));
+            }
+        }
+        _ => {
+            let dir = meiki_dir;
             let m = &cfg.meiki;
             files.push((
                 format!("{MEIKI_DET_URL}/{}", m.det_model),
@@ -195,6 +274,45 @@ pub fn download(kind: EngineKind, cfg: &Config, step: &dyn Fn(&str)) -> Result<(
         fetch_runtime(&dest)?;
     }
     Ok(())
+}
+
+fn vocr_model(cfg: &Config) -> &str {
+    #[cfg(feature = "ppocr")]
+    return &cfg.vocr.rec_model;
+    #[cfg(not(feature = "ppocr"))]
+    {
+        let _ = cfg;
+        "VOCR6.2_L_fast.onnx"
+    }
+}
+
+/// (meiki detector, meiki vertical recognizer, PP-OCR models) the VOCR
+/// engine uses.
+fn vocr_parts(cfg: &Config) -> (bool, bool, bool) {
+    #[cfg(feature = "ppocr")]
+    {
+        use chidoripop_ocr_ppocr::{VocrDetector, VocrVertical};
+        let v = &cfg.vocr;
+        let pp = v.vertical == VocrVertical::Ppocr;
+        (v.detector == VocrDetector::Meiki, !pp, pp)
+    }
+    #[cfg(not(feature = "ppocr"))]
+    {
+        let _ = cfg;
+        (true, true, false)
+    }
+}
+
+/// The textspot detector's file, when `[vocr] detector = "textspot"`.
+fn vocr_textspot(cfg: &Config) -> Option<&str> {
+    #[cfg(feature = "ppocr")]
+    return (cfg.vocr.detector == chidoripop_ocr_ppocr::VocrDetector::Textspot)
+        .then_some(cfg.vocr.det_model.as_str());
+    #[cfg(not(feature = "ppocr"))]
+    {
+        let _ = cfg;
+        None
+    }
 }
 
 /// Runs a console tool without a console window flashing up.

@@ -3,12 +3,14 @@
 //  * hosts Hachidori's offscreen engine document where chrome.offscreen is
 //    missing (WebView2/Electron), as a frame — the way Hachidori's own
 //    Firefox build holds it;
-//  * answers chidoripop.exe's bridge calls: link to the sharing Hachidori, and
-//    read the Anki connection + Template names the link mirrors.
+//  * answers chidoripop.exe's bridge calls: link to the sharing Hachidori,
+//    read the Anki connection + Template names the link mirrors, and apply
+//    config.toml's [dictionary] options (local to this copy, never shared).
 // Replies go back through the host transport (WebView2: window.ipc).
 import { chromeOffscreenSupported, ensureChromeOffscreen } from "../chrome-offscreen.js";
 
 const SHARING_TARGET = "hachidori-sharing";
+const WORKER_TARGET = "hoshidicts-worker";
 let counter = 0;
 
 const reply = msg => {
@@ -17,9 +19,9 @@ const reply = msg => {
   else if (window.popupHost?.send) window.popupHost.send(json);
 };
 
-async function send(type, fields = {}) {
+async function send(type, fields = {}, target = SHARING_TARGET) {
   counter += 1;
-  const r = await chrome.runtime.sendMessage({ target: SHARING_TARGET, type, requestId: `chidoripop-${type}-${counter}`, ...fields });
+  const r = await chrome.runtime.sendMessage({ target, type, requestId: `chidoripop-${type}-${counter}`, ...fields });
   if (!r) throw new Error("Hachidori's service worker did not reply");
   return r;
 }
@@ -54,6 +56,18 @@ const api = {
       apiKey: typeof anki.apiKey === "string" ? anki.apiKey : (typeof t?.apiKey === "string" ? t.apiKey : ""),
       templateName: typeof t?.name === "string" ? t.name : null,
     };
+  },
+  // Writes option values that differ from the stored ones (Settings' own
+  // hd_options_write), retrying once if another write got in first.
+  async setOptions(patch) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const { options } = await chrome.storage.local.get("options");
+      const changed = Object.fromEntries(Object.entries(patch).filter(([k, v]) => options?.[k] !== v));
+      if (Object.keys(changed).length === 0) return { changed: false };
+      const r = await send("hd_options_write", { baseRevision: options?.revision ?? 0, options: changed }, WORKER_TARGET);
+      if (r.ok !== false) return { changed: true };
+      if (attempt === 1) throw new Error(r.error || "the options could not be saved");
+    }
   },
   engine() {
     return { offscreenSupported: chromeOffscreenSupported(), framed: !!document.getElementById("engine") };

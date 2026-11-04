@@ -23,6 +23,10 @@ pub fn create(kind: EngineKind, cfg: &Config) -> Result<Box<dyn OcrEngine>> {
         EngineKind::Meiki => Ok(Box::new(chidoripop_ocr_ppocr::Meiki::new(
             &cfg.meiki, &cfg.ppocr,
         )?)),
+        #[cfg(feature = "ppocr")]
+        EngineKind::Vocr => Ok(Box::new(chidoripop_ocr_ppocr::Meiki::with_vocr(
+            &cfg.meiki, &cfg.vocr, &cfg.ppocr,
+        )?)),
         #[allow(unreachable_patterns)]
         other => bail!("engine {other:?} is not compiled in"),
     }

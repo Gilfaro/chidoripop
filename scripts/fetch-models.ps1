@@ -3,10 +3,13 @@
 #   .\scripts\fetch-models.ps1              # CPU runtime + fp32 and fp16 models
 #   .\scripts\fetch-models.ps1 -DirectML    # DirectML-enabled runtime instead
 #   .\scripts\fetch-models.ps1 -Meiki       # also the meikiocr models (engine = "meiki", LGPL-3.0)
+#   .\scripts\fetch-models.ps1 -Vocr        # also VOCR6.2-L and the meiki models it uses (engine = "vocr",
+#                                           GPL-3.0-or-later, weights for non-commercial use only)
 #
 # Layout (next to chidoripop.exe, or the repo root while developing):
 #   models\ppocr\{det,rec}\*.onnx, models\ppocr\ppocrv6_dict.txt
-#   models\meiki\*.onnx             (only with -Meiki)
+#   models\meiki\*.onnx             (only with -Meiki or -Vocr)
+#   models\vocr\VOCR6.2_L_fast.onnx, textspot_desktop.onnx  (only with -Vocr)
 #   runtime\chidoripop_onnxruntime.dll   (renamed so it never collides with the
 #                                    onnxruntime.dll that oneocr.dll loads)
 #   runtime\DirectML.dll            (only with -DirectML)
@@ -17,7 +20,8 @@ param(
   # The DirectML ORT build ships on NuGet and lags the CPU releases.
   [string]$DmlOrtVersion = "1.24.4",
   [switch]$DirectML,
-  [switch]$Meiki
+  [switch]$Meiki,
+  [switch]$Vocr
 )
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
@@ -34,7 +38,7 @@ foreach ($f in @("det/manga_det_v0.2.onnx", "det/manga_det_v0.2_fp16.onnx",
   Invoke-WebRequest "$hf/$f" -OutFile $dest
 }
 
-if ($Meiki) {
+if ($Meiki -or $Vocr) {
   $meikiDir = Join-Path $Root "models\meiki"
   New-Item -ItemType Directory -Force $meikiDir | Out-Null
   foreach ($f in @("meiki.text.detect.v0/resolve/main/meiki.text.detect.v0.1.960x544.onnx",
@@ -45,6 +49,32 @@ if ($Meiki) {
     if (Test-Path $dest) { Write-Output "have $name"; continue }
     Write-Output "downloading $name"
     Invoke-WebRequest "https://huggingface.co/rtr46/$f" -OutFile $dest
+  }
+}
+
+if ($Vocr) {
+  $vocrDir = Join-Path $Root "models\vocr"
+  New-Item -ItemType Directory -Force $vocrDir | Out-Null
+  $dest = Join-Path $vocrDir "VOCR6.2_L_fast.onnx"
+  if (Test-Path $dest) { Write-Output "have VOCR6.2_L_fast.onnx" } else {
+    Write-Output "downloading VOCR6.2_L_fast.onnx"
+    Invoke-WebRequest "https://github.com/bee-san/vita-vn-ocr/releases/download/v0.5.1-onnx.2/VOCR6.2_L_fast.onnx" -OutFile $dest
+    $sha = (Get-FileHash $dest -Algorithm SHA256).Hash
+    if ($sha -ne "3084FB3BD1332832C872009D869D267D5ACD1BD69D26C80F742AA2F31A80C938") {
+      Remove-Item $dest
+      throw "VOCR6.2_L_fast.onnx doesn't match its checksum (got $sha)"
+    }
+  }
+  # The opt-in textspot detector ([vocr] detector = "textspot").
+  $dest = Join-Path $vocrDir "textspot_desktop.onnx"
+  if (Test-Path $dest) { Write-Output "have textspot_desktop.onnx" } else {
+    Write-Output "downloading textspot_desktop.onnx"
+    Invoke-WebRequest "https://github.com/bee-san/vita-vn-ocr/releases/download/v0.5.3-textspot-desktop.1/textspot_desktop.onnx" -OutFile $dest
+    $sha = (Get-FileHash $dest -Algorithm SHA256).Hash
+    if ($sha -ne "01FE745BF662C136711BAFC759E36410A07A12E2C6242A25413B08AB28A1E993") {
+      Remove-Item $dest
+      throw "textspot_desktop.onnx doesn't match its checksum (got $sha)"
+    }
   }
 }
 

@@ -104,6 +104,7 @@ impl Sink for ProxySink {
 /// Where a pending bridge reply goes.
 enum Pending {
     Link,
+    Options,
     Note {
         note_id: i64,
         frame_id: Option<u64>,
@@ -345,6 +346,9 @@ struct App {
     pending: HashMap<u64, Pending>,
     next_bridge: u64,
     host_ready: bool,
+    /// Linked to the sharing Hachidori: the overlay page warms its popup
+    /// (one hidden lookup) whenever it (re)loads.
+    hachidori_linked: bool,
     host_attempts: u32,
     /// Glyph boxes in screen px, for the click-through hit test.
     hit: Vec<[f32; 4]>,
@@ -389,6 +393,12 @@ impl App {
             let _ = t.set_tooltip(Some(format!("chidoripop — {text}")));
         }
         self.post(&ToOverlay::Toast { text });
+    }
+
+    /// config.toml's [dictionary] options into the Hachidori copy.
+    fn push_dictionary_options(&mut self) {
+        let patch = self.cfg.dictionary.options();
+        self.bridge("setOptions", serde_json::json!([patch]), Pending::Options);
     }
 
     fn bridge(&mut self, name: &str, args: serde_json::Value, then: Pending) -> bool {
@@ -544,6 +554,9 @@ impl App {
                 if let Some(m) = self.last_ocr.clone() {
                     self.post(&m);
                 }
+                if self.hachidori_linked {
+                    self.post(&ToOverlay::WarmPopup);
+                }
                 tracing::info!("overlay page ready");
             }
             FromOverlay::Interactive { on } => {
@@ -598,6 +611,9 @@ impl App {
                     error: r.err(),
                 });
             }
+            FromOverlay::Log { text } if text.starts_with("popup warm-up") => {
+                tracing::info!("{text}")
+            }
             FromOverlay::Log { text } => tracing::debug!("page: {text}"),
             FromOverlay::Bridge { .. } => self.on_host(json),
         }
@@ -621,6 +637,7 @@ impl App {
                     o.reload_page();
                 }
                 self.bridge("ensureLinked", serde_json::json!([]), Pending::Link);
+                self.push_dictionary_options();
             }
             return;
         }
@@ -628,8 +645,20 @@ impl App {
             return;
         };
         match p {
+            Pending::Options => {
+                if ok {
+                    tracing::info!("dictionary options: {value}");
+                } else {
+                    tracing::warn!("dictionary options: {value}");
+                    self.toast(format!("dictionary options: {value}"));
+                }
+            }
             Pending::Link => {
                 let linked = ok && value.get("linked").and_then(|v| v.as_bool()) == Some(true);
+                if linked && !self.hachidori_linked {
+                    self.hachidori_linked = true;
+                    self.post(&ToOverlay::WarmPopup);
+                }
                 if linked {
                     if value.get("changed").and_then(|v| v.as_bool()) == Some(true) {
                         self.toast("linked to the sharing Hachidori");
@@ -724,6 +753,7 @@ impl App {
                         debug: self.cfg.overlay.debug,
                     });
                     let _ = self.tx.send(Cmd::Reload(Box::new(c)));
+                    self.push_dictionary_options();
                     self.apply_hotkeys();
                     self.refresh_engines();
                     self.toast("config reloaded");
@@ -845,12 +875,9 @@ impl App {
         }
         self.rebinding = true;
         self.unregister_hotkeys();
-        self.toast(format!(
-            "press the new hotkey for \"{}\" (Esc: cancel, Backspace: none)",
-            a.label()
-        ));
         let p = self.proxy.clone();
-        keycapture::capture(Duration::from_secs(15), move |c| {
+        let current = a.key(&self.cfg.hotkeys).to_string();
+        keycapture::capture(a.label(), &current, Duration::from_secs(30), move |c| {
             let _ = p.send_event(Ev::Rebind(a, c));
         });
     }
@@ -992,11 +1019,12 @@ impl App {
     }
 }
 
-const ENGINES: [EngineKind; 4] = [
+const ENGINES: [EngineKind; 5] = [
     EngineKind::OneOcr,
     EngineKind::ScreenAi,
     EngineKind::PpOcr,
     EngineKind::Meiki,
+    EngineKind::Vocr,
 ];
 
 fn engine_name(k: EngineKind) -> &'static str {
@@ -1005,6 +1033,7 @@ fn engine_name(k: EngineKind) -> &'static str {
         EngineKind::ScreenAi => "Screen AI",
         EngineKind::PpOcr => "PP-OCR",
         EngineKind::Meiki => "meikiocr",
+        EngineKind::Vocr => "VOCR (vita-vn-ocr)",
     }
 }
 
@@ -1133,11 +1162,18 @@ fn main() {
         Err(e) => (Config::default(), Some(e)),
     };
     init_logging(&dir, &cfg.general.log);
-    if let Some(e) = load_err {
+    if let Some(e) = &load_err {
         tracing::error!("{e:#}; using defaults");
     }
     if !cfg_path.exists() {
         let _ = cfg.save(&cfg_path);
+    } else if load_err.is_none() {
+        // After an upgrade: show the new options in the file.
+        match cfg.add_missing(&cfg_path) {
+            Ok(true) => tracing::info!("config: added the new options with their defaults"),
+            Ok(false) => {}
+            Err(e) => tracing::warn!("config: {e:#}"),
+        }
     }
     if let Some(k) = engine {
         cfg.general.engine = k;
@@ -1219,6 +1255,7 @@ fn main() {
         pending: HashMap::new(),
         next_bridge: 1,
         host_ready: false,
+        hachidori_linked: false,
         host_attempts: 0,
         hit: Vec::new(),
         cursor: CursorWatch::default(),
