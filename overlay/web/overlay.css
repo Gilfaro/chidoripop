@@ -52,3 +52,10 @@ body.debug .g {
   font: 13px/1.4 "Segoe UI", sans-serif;
   pointer-events: none;
 }
+
+/* Overlay toggled off. Not visibility: Hachidori's popup cards set
+   visibility: visible and would stay on screen. Opacity hides the whole
+   tree, and the !important beats the warm-up's inline opacity. */
+html.off {
+  opacity: 0 !important;
+}

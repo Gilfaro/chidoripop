@@ -22,6 +22,7 @@
   let wheel = false;
   let pointer = null;
   let toastTimer = null;
+  let shown = true;
 
   // Physical pixels from chidoripop.exe → CSS pixels.
   const css = v => v / (window.devicePixelRatio || 1);
@@ -64,6 +65,7 @@
   }
 
   function setInteractive(on) {
+    if (!shown) on = false;
     if (on === interactive) return;
     interactive = on;
     send({ type: "interactive", on });
@@ -73,6 +75,7 @@
   // Hachidori popup: keep the mouse then, give it back otherwise.
   function update(x, y) {
     pointer = x === null ? null : { x, y };
+    if (!shown) return;
     const el = x === null ? null : document.elementFromPoint(x, y);
     const overText = !!el && textRoot.contains(el) && el !== textRoot;
     const overPopup = !!el && el !== document.documentElement && el !== document.body
@@ -84,6 +87,36 @@
       wheel = wantWheel;
       send({ type: "wheel", on: wheel });
     }
+  }
+
+  // A press outside any popup and away from text dismisses Hachidori's
+  // popups (button 3, "back": a left press on text would start a selection).
+  function dismissPopup() {
+    const root = document.documentElement;
+    for (const type of ["mousedown", "mouseup"]) {
+      root.dispatchEvent(new MouseEvent(type, {
+        bubbles: true, cancelable: true, composed: true, view: window,
+        clientX: -500, clientY: -500, button: 3, buttons: 0,
+      }));
+    }
+  }
+
+  // Overlay toggled off: hide everything, close the popup so it neither
+  // lingers nor comes back on show, and give the mouse back.
+  function setShown(on) {
+    if (on === shown) return;
+    shown = on;
+    document.documentElement.classList.toggle("off", !on);
+    if (on) {
+      if (pointer) update(pointer.x, pointer.y);
+      return;
+    }
+    if (popupShown) dismissPopup();
+    if (wheel) {
+      wheel = false;
+      send({ type: "wheel", on: false });
+    }
+    setInteractive(false);
   }
 
   // Toasts go in the bottom-right corner of the window being captured.
@@ -150,6 +183,7 @@
       case "options": document.body.classList.toggle("debug", !!msg.debug); break;
       case "toast": toast(msg.text); break;
       case "warm_popup": warmPopup(); break;
+      case "visible": setShown(!!msg.on); break;
       case "open_external_result":
         window.dispatchEvent(new CustomEvent("hachidori-open-external-result",
           { detail: { requestId: msg.request_id, ok: msg.ok, error: msg.error ?? undefined } }));
@@ -194,8 +228,7 @@
       el.remove();
       // Dismiss: a press outside the popup and away from text (button 3,
       // "back": a left press on text would start a selection instead).
-      mouse("mousedown", document.documentElement, -500, -500, 3);
-      mouse("mouseup", document.documentElement, -500, -500, 3);
+      dismissPopup();
       const restore = () => {
         clearTimeout(grace);
         root.style.opacity = "";

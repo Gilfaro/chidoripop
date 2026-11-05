@@ -40,6 +40,34 @@ const HOOKS = [
         + "        state: result.state, templateId: record.templateId ?? null }) }));\n",
     }],
   },
+  {
+    // Popup (nested) lookups: the caret APIs return the nearest caret even
+    // from blank space, so hovering past a line's end or between lines looked
+    // up the text beside it. Page lookups already require the pointer to be
+    // inside the glyph; do the same in the popup.
+    file: "content.js",
+    optional: "lookups inside the popup can trigger from blank space",
+    edits: [{
+      find: "    const startNode = caretRange.startContainer;\n"
+        + "    if (startNode.nodeType !== Node.TEXT_NODE) {\n"
+        + "      return null;\n"
+        + "    }\n"
+        + "    const lookupText = startNode.parentElement?.closest(DEFINITION_TEXT_SELECTOR);\n",
+      replace: "    const startNode = caretRange.startContainer;\n"
+        + "    if (startNode.nodeType !== Node.TEXT_NODE) {\n"
+        + "      return null;\n"
+        + "    }\n"
+        + "    {\n"
+        + "      // chidoripop: only the glyph under the pointer, not the nearest one.\n"
+        + "      let offset = caretRange.startOffset;\n"
+        + "      if (offset > 0 && ((startNode.nodeValue || \"\").charCodeAt(offset) & 0xfc00) === 0xdc00) offset -= 1;\n"
+        + "      if (!glyphContainsPoint(startNode, offset, clientX, clientY)) return null;\n"
+        + "      caretRange.setStart(startNode, offset);\n"
+        + "      caretRange.collapse(true);\n"
+        + "    }\n"
+        + "    const lookupText = startNode.parentElement?.closest(DEFINITION_TEXT_SELECTOR);\n",
+    }],
+  },
 ];
 
 const arg = name => {
@@ -156,6 +184,7 @@ async function main() {
         "overlay-mode.js enables overlay mode.",
         "manifest.json carries a fixed key so the extension keeps one ID.",
         "anki-content.js dispatches chidoripop-hachidori-note after a confirmed note write.",
+        "content.js looks up a word inside the popup only when the pointer is on its glyph.",
         "chidoripop/ holds the chidoripop overlay's engine host and bridge page.",
       ] }, null, 2)}\n`);
     await fs.rm(target, { recursive: true, force: true });

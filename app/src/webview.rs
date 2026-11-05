@@ -252,10 +252,10 @@ impl Overlay {
             return;
         }
         self.visible = on;
-        let _ = self.view.evaluate_script(&format!(
-            "document.documentElement.style.visibility = {:?}",
-            if on { "" } else { "hidden" }
-        ));
+        // The page hides itself with opacity and closes the popup: plain
+        // visibility: hidden here would leave Hachidori's popup on screen
+        // (its cards set visibility: visible).
+        self.post(&chidoripop_ipc::ToOverlay::Visible { on }.to_json());
         if on {
             self.raise();
         } else {

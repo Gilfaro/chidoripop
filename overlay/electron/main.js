@@ -74,7 +74,7 @@ function receive(json) {
     case "visible":
       if (msg.on) overlay.showInactive();
       else overlay.hide();
-      return;
+      break; // the page closes the popup too
     case "bridge_call":
       host?.webContents.executeJavaScript(
         `globalThis.popupBridge && globalThis.popupBridge(${Number(msg.id)}, ${JSON.stringify(msg.name)}, ${JSON.stringify(msg.args ?? [])})`,

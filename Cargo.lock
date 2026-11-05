@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "chidoripop"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chidoripop-anki",
@@ -362,7 +362,7 @@ dependencies = [
 
 [[package]]
 name = "chidoripop-anki"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "chidoripop-bench"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chidoripop",
@@ -393,7 +393,7 @@ dependencies = [
 
 [[package]]
 name = "chidoripop-capture"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chidoripop-core",
@@ -403,7 +403,7 @@ dependencies = [
 
 [[package]]
 name = "chidoripop-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "fast_image_resize",
@@ -413,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "chidoripop-ipc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chidoripop-core",
  "serde",
@@ -422,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "chidoripop-ocr-oneocr"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chidoripop-core",
@@ -432,7 +432,7 @@ dependencies = [
 
 [[package]]
 name = "chidoripop-ocr-ppocr"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chidoripop-core",
@@ -449,7 +449,7 @@ dependencies = [
 
 [[package]]
 name = "chidoripop-ocr-screenai"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chidoripop-core",

@@ -41,7 +41,7 @@ pub enum ToOverlay {
         x: Option<i32>,
         y: Option<i32>,
     },
-    /// Show / hide the overlay window (Electron host).
+    /// Show / hide the overlay (the window, and the page hides its popup).
     Visible {
         on: bool,
     },

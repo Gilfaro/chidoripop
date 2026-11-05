@@ -477,10 +477,9 @@ impl App {
             Action::ToggleOverlay => {
                 self.overlay_on = !self.overlay_on;
                 self.menus.overlay.set_checked(self.overlay_on);
+                // Keep `hit`: the last OCR stays on the overlay, and the
+                // hover paths already gate on visibility.
                 self.apply_visibility();
-                if !self.overlay_on {
-                    self.hit.clear();
-                }
             }
         }
     }
@@ -574,7 +573,8 @@ impl App {
                 tracing::debug!("overlay interactive: {on}");
                 #[cfg(feature = "webview")]
                 if let Some(o) = &mut self.overlay {
-                    o.set_click_through(!on);
+                    // A hidden overlay never takes the mouse.
+                    o.set_click_through(!(on && o.visible()));
                     if !on {
                         chidoripop::wheelcapture::set(false, 0);
                     }
