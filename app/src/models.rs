@@ -16,38 +16,55 @@ use std::path::{Path, PathBuf};
 /// owocr's setup instructions for OneOCR and Screen AI.
 pub const OWOCR_URL: &str = "https://github.com/AuroraWright/owocr";
 
-const PPOCR_URL: &str = "https://huggingface.co/Kellenok/PP-OCRv6_manga/resolve/02af751fcea728fba69ee421a95838f3e549daa2";
+const PPOCR_URL: &str = "https://huggingface.co/Kellenok/PP-OCRv6_manga/resolve/dc5deb951a8818bfa4d067e0f84a300dd824a5cc";
 const MEIKI_DET_URL: &str = "https://huggingface.co/rtr46/meiki.text.detect.v0/resolve/a9cffa4f60cbf72ddb87edf19c6f98a01cd042e6";
 const MEIKI_REC_URL: &str = "https://huggingface.co/rtr46/meiki.txt.recognition.v0/resolve/a28cf5874dc2438ebb1c86336be26bcec51e3375";
+/// mida, the opt-in `detector = "mida"` of the meiki and VOCR engines
+/// (experimental; its licence is not stated).
+const MIDA_URL: &str =
+    "https://huggingface.co/rtr46/mida/resolve/8503f1ccf4bc214b9c4710b5d19cba5ce422df83";
 /// vita-vn-ocr's ONNX recognizers (a GitHub release; its assets are immutable).
 const VOCR_URL: &str = "https://github.com/bee-san/vita-vn-ocr/releases/download/v0.5.1-onnx.2";
 /// textspot-desktop, the opt-in `[vocr] detector = "textspot"`.
 const TEXTSPOT_URL: &str =
     "https://github.com/bee-san/vita-vn-ocr/releases/download/v0.5.3-textspot-desktop.1";
 
-/// ONNX Runtime 1.31.1: the PyPI wheel (15 MB) carries the same
+/// ONNX Runtime 1.24.4's DirectML build (the newest; it lags the CPU
+/// releases): the PyPI wheel (25 MB) carries onnxruntime.dll and
+/// DirectML.dll 1.15.4, the same as NuGet's packages. It runs on the CPU too
+/// (`[ppocr] directml = false`). Formerly the CPU-only 1.31.1 wheel, which
 /// onnxruntime.dll as the 83 MB GitHub zip.
-const ORT_VERSION: &str = "1.31.1";
-const ORT_WHEEL: &str = "https://files.pythonhosted.org/packages/45/b2/793b4051d8dc6acb379ead9b72050f0ffa283ca49a6904add2e218b83e2e/onnxruntime-1.31.1-cp312-cp312-win_amd64.whl";
-const ORT_WHEEL_SHA256: &str = "ae8a9a351efda685cc59a66226cdefaa37a126c1d66872ca23a2de9425326130";
+const ORT_VERSION: &str = "1.24.4 (DirectML)";
+const ORT_WHEEL: &str = "https://files.pythonhosted.org/packages/88/ea/33814eb0ec96775eda4c1d30b0d86e91d7d2cd0d84c66d3915aef0e06fa3/onnxruntime_directml-1.24.4-cp312-cp312-win_amd64.whl";
+const ORT_WHEEL_SHA256: &str = "f2ecb68b7b7b259d2ef3112ae760149f9b5a1e7c0fbb73d539da6250a648a614";
 
 /// SHA-256 of the files at the pinned commits, by file name.
-const HASHES: [(&str, &str); 10] = [
+const HASHES: [(&str, &str); 12] = [
+    (
+        "mida_l_alpha_v0.0.1.onnx",
+        "9f72bce58b50b1837bb16e81c5c035d32d9cd45d84dcef56f0b6fb2ef25e8aed",
+    ),
     (
         "textspot_desktop.onnx",
         "01fe745bf662c136711bafc759e36410a07a12e2c6242a25413b08ab28a1e993",
     ),
     (
-        "manga_det_v0.2.onnx",
-        "d132078c46e292b226fb5a2ca52a7612ad319262dfdf493e7d8e3be435295978",
+        "manga_det_v0.3.onnx",
+        "97c434ae8deaad83513fb132b605d5085a3af8ffac2cb15e2aa096815c206172",
     ),
     (
-        "manga_rec_v0.2.onnx",
-        "de12c84c63e62c80339e882e675983d886670dcb6f0147e1ed041afd6fa81888",
+        "manga_rec_v0.3.onnx",
+        "5288bd221a9a047c6b7d1ff56bb98de8c875fb613df98ebe8754946448bda540",
     ),
+    // v0.3's (19,053 symbols). v0.2's had the same name, so a copy that
+    // doesn't match is fetched again.
     (
         "ppocrv6_dict.txt",
-        "b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d",
+        "4f0f8971ecb95e3a4d278985d6eaac154413e81fda0b4c941db17389580e9e9b",
+    ),
+    (
+        "manga_lm3.npz",
+        "2ebdc0a75861e0809a3940da3aa8fc049ff600d029ce4ec5594b518533e38580",
     ),
     (
         "meiki.text.detect.v0.1.960x544.onnx",
@@ -104,20 +121,20 @@ pub fn available(kind: EngineKind, cfg: &Config) -> bool {
                 .unwrap_or_else(chidoripop_ocr_screenai::default_dir);
             dir.join("chrome_screen_ai.dll").is_file()
         }
-        #[cfg(feature = "ppocr")]
+        #[cfg(feature = "onnx")]
         EngineKind::PpOcr => {
-            chidoripop_ocr_ppocr::runtime_present(&cfg.ppocr)
-                && chidoripop_ocr_ppocr::ppocr_models_present(&cfg.ppocr)
+            chidoripop_ocr_onnx::runtime_present(&cfg.ppocr)
+                && chidoripop_ocr_onnx::ppocr_models_present(&cfg.ppocr)
         }
-        #[cfg(feature = "ppocr")]
+        #[cfg(feature = "onnx")]
         EngineKind::Meiki => {
-            chidoripop_ocr_ppocr::runtime_present(&cfg.ppocr)
-                && chidoripop_ocr_ppocr::meiki_models_present(&cfg.meiki, &cfg.ppocr)
+            chidoripop_ocr_onnx::runtime_present(&cfg.ppocr)
+                && chidoripop_ocr_onnx::meiki_models_present(&cfg.meiki, &cfg.ppocr)
         }
-        #[cfg(feature = "ppocr")]
+        #[cfg(feature = "onnx")]
         EngineKind::Vocr => {
-            chidoripop_ocr_ppocr::runtime_present(&cfg.ppocr)
-                && chidoripop_ocr_ppocr::vocr_models_present(&cfg.vocr, &cfg.meiki, &cfg.ppocr)
+            chidoripop_ocr_onnx::runtime_present(&cfg.ppocr)
+                && chidoripop_ocr_onnx::vocr_models_present(&cfg.vocr, &cfg.meiki, &cfg.ppocr)
         }
         #[allow(unreachable_patterns)]
         _ => false,
@@ -126,7 +143,7 @@ pub fn available(kind: EngineKind, cfg: &Config) -> bool {
 
 /// Engines chidoripop can download itself.
 pub fn downloadable(kind: EngineKind) -> bool {
-    cfg!(feature = "ppocr")
+    cfg!(feature = "onnx")
         && matches!(
             kind,
             EngineKind::PpOcr | EngineKind::Meiki | EngineKind::Vocr
@@ -137,25 +154,40 @@ pub fn downloadable(kind: EngineKind) -> bool {
 pub fn download_size(kind: EngineKind, cfg: &Config) -> &'static str {
     let ort = !runtime_ok(cfg);
     match (kind, ort) {
-        (EngineKind::PpOcr, true) => "38 MB",
-        (EngineKind::PpOcr, false) => "23 MB",
+        // PP-OCR 23 MB, its LM 3.5; ONNX Runtime 25.
+        (EngineKind::PpOcr, true) => ppocr_lm(cfg, "52 MB", "48 MB"),
+        (EngineKind::PpOcr, false) => ppocr_lm(cfg, "27 MB", "23 MB"),
         // VOCR 2.6 MB, meiki's detector 14.5, the vertical recognizer
-        // PP-OCR's 23 (default) or meiki's 12.9; ONNX Runtime 15.
+        // PP-OCR's (default) or meiki's 12.9.
         (EngineKind::Vocr, ort) => match (vocr_parts(cfg).2, ort) {
-            (true, true) => "55 MB",
-            (true, false) => "40 MB",
-            (false, true) => "45 MB",
+            (true, true) => ppocr_lm(cfg, "69 MB", "65 MB"),
+            (true, false) => ppocr_lm(cfg, "44 MB", "40 MB"),
+            (false, true) => "55 MB",
             (false, false) => "30 MB",
         },
-        (_, true) => "61 MB",
+        (_, true) => "71 MB",
         (_, false) => "46 MB",
     }
 }
 
+/// `with` when the PP-OCR LM is on (and downloaded), else `without`.
+fn ppocr_lm(cfg: &Config, with: &'static str, without: &'static str) -> &'static str {
+    #[cfg(feature = "onnx")]
+    return if cfg.ppocr.lm { with } else { without };
+    #[cfg(not(feature = "onnx"))]
+    {
+        let _ = (cfg, with);
+        without
+    }
+}
+
+/// ONNX Runtime's DirectML build is installed. A CPU-only runtime from an
+/// older version still works, and is replaced on the next download.
 fn runtime_ok(cfg: &Config) -> bool {
-    #[cfg(feature = "ppocr")]
-    return chidoripop_ocr_ppocr::runtime_present(&cfg.ppocr);
-    #[cfg(not(feature = "ppocr"))]
+    #[cfg(feature = "onnx")]
+    return chidoripop_ocr_onnx::runtime_present(&cfg.ppocr)
+        && chidoripop_ocr_onnx::runtime_has_directml(&cfg.ppocr);
+    #[cfg(not(feature = "onnx"))]
     {
         let _ = cfg;
         false
@@ -163,22 +195,17 @@ fn runtime_ok(cfg: &Config) -> bool {
 }
 
 /// Downloads what `kind` is missing (models, and ONNX Runtime if absent).
-/// `step` reports progress ("downloading manga_rec_v0.2.onnx").
+/// `step` reports progress ("downloading manga_rec_v0.3.onnx").
 pub fn download(kind: EngineKind, cfg: &Config, step: &dyn Fn(&str)) -> Result<()> {
     if !downloadable(kind) {
         bail!("{kind:?} can't be downloaded");
     }
     let root = crate::config::config_dir();
-    let mut files: Vec<(String, PathBuf, Option<&str>)> = Vec::new();
-    let ppocr_dir = cfg
-        .ppocr
-        .model_dir
-        .clone()
-        .unwrap_or_else(|| root.join("models").join("ppocr"));
-    let ppocr = |files: &mut Vec<(String, PathBuf, Option<&str>)>| {
-        for f in [&cfg.ppocr.det_model, &cfg.ppocr.rec_model, &cfg.ppocr.dict] {
-            files.push((format!("{PPOCR_URL}/{f}"), ppocr_dir.join(f), known_hash(f)));
-        }
+    let mut files: Vec<Download> = Vec::new();
+    let mut with_ppocr = false;
+    let mut ppocr = |files: &mut Vec<Download>| {
+        files.extend(ppocr_files(cfg));
+        with_ppocr = true;
     };
     let meiki_dir = cfg
         .meiki
@@ -205,6 +232,9 @@ pub fn download(kind: EngineKind, cfg: &Config, step: &dyn Fn(&str)) -> Result<(
                     known_hash(&m.vrec_model),
                 ));
             }
+            if vocr_mida(cfg) {
+                files.push(mida_file(cfg, &meiki_dir));
+            }
             if pp {
                 ppocr(&mut files);
             }
@@ -229,14 +259,18 @@ pub fn download(kind: EngineKind, cfg: &Config, step: &dyn Fn(&str)) -> Result<(
         _ => {
             let dir = meiki_dir;
             let m = &cfg.meiki;
-            files.push((
-                format!("{MEIKI_DET_URL}/{}", m.det_model),
-                dir.join(&m.det_model),
-                known_hash(&m.det_model),
-            ));
-            #[cfg(feature = "ppocr")]
-            let own_rec = m.recognizer == chidoripop_ocr_ppocr::MeikiRecognizer::Meiki;
-            #[cfg(not(feature = "ppocr"))]
+            if meiki_mida(cfg) {
+                files.push(mida_file(cfg, &dir));
+            } else {
+                files.push((
+                    format!("{MEIKI_DET_URL}/{}", m.det_model),
+                    dir.join(&m.det_model),
+                    known_hash(&m.det_model),
+                ));
+            }
+            #[cfg(feature = "onnx")]
+            let own_rec = m.recognizer == chidoripop_ocr_onnx::MeikiRecognizer::Meiki;
+            #[cfg(not(feature = "onnx"))]
             let own_rec = true;
             if own_rec {
                 files.push((
@@ -254,15 +288,9 @@ pub fn download(kind: EngineKind, cfg: &Config, step: &dyn Fn(&str)) -> Result<(
             }
         }
     }
-    for (url, dest, sha) in &files {
-        if dest.metadata().is_ok_and(|m| m.len() > 0) {
-            continue;
-        }
-        step(&format!(
-            "downloading {}",
-            dest.file_name().and_then(|n| n.to_str()).unwrap_or("model")
-        ));
-        fetch(url, dest, *sha)?;
+    fetch_all(&files, step)?;
+    if with_ppocr {
+        remove_legacy_ppocr(cfg);
     }
     if !runtime_ok(cfg) {
         let dest = cfg
@@ -276,10 +304,182 @@ pub fn download(kind: EngineKind, cfg: &Config, step: &dyn Fn(&str)) -> Result<(
     Ok(())
 }
 
+/// (URL, destination, SHA-256 if pinned).
+type Download = (String, PathBuf, Option<&'static str>);
+
+/// Where PP-OCR's models are downloaded to.
+fn ppocr_dir(cfg: &Config) -> PathBuf {
+    #[cfg(feature = "onnx")]
+    if let Some(d) = &cfg.ppocr.model_dir {
+        return d.clone();
+    }
+    let _ = cfg;
+    crate::config::config_dir().join("models").join("ppocr")
+}
+
+/// PP-OCR's detector, recognizer, dictionary and (if on) LM.
+fn ppocr_files(cfg: &Config) -> Vec<Download> {
+    #[cfg(feature = "onnx")]
+    {
+        let dir = ppocr_dir(cfg);
+        cfg.ppocr
+            .files()
+            .into_iter()
+            .map(|f| (format!("{PPOCR_URL}/{f}"), dir.join(f), known_hash(f)))
+            .collect()
+    }
+    #[cfg(not(feature = "onnx"))]
+    {
+        let _ = cfg;
+        Vec::new()
+    }
+}
+
+/// Fetches the files that are missing, or whose checksum doesn't match
+/// (an older release's file under the same name).
+fn fetch_all(files: &[Download], step: &dyn Fn(&str)) -> Result<()> {
+    for (url, dest, sha) in files {
+        if dest.metadata().is_ok_and(|m| m.len() > 0)
+            && sha.is_none_or(|want| {
+                file_sha256(dest).is_ok_and(|got| got.eq_ignore_ascii_case(want))
+            })
+        {
+            continue;
+        }
+        step(&format!(
+            "downloading {}",
+            dest.file_name().and_then(|n| n.to_str()).unwrap_or("model")
+        ));
+        fetch(url, dest, *sha)?;
+    }
+    Ok(())
+}
+
+/// Downloaded PP-OCR models from an older release that the config no
+/// longer uses.
+fn legacy_ppocr(cfg: &Config) -> Vec<PathBuf> {
+    #[cfg(feature = "onnx")]
+    {
+        let dir = ppocr_dir(cfg);
+        let used = cfg.ppocr.files();
+        chidoripop_ocr_onnx::LEGACY_MODELS
+            .iter()
+            .filter(|f| !used.contains(f))
+            .map(|f| dir.join(f))
+            .filter(|p| p.is_file())
+            .collect()
+    }
+    #[cfg(not(feature = "onnx"))]
+    {
+        let _ = cfg;
+        Vec::new()
+    }
+}
+
+fn remove_legacy_ppocr(cfg: &Config) {
+    for p in legacy_ppocr(cfg) {
+        match std::fs::remove_file(&p) {
+            Ok(()) => tracing::info!("removed the old model {}", p.display()),
+            Err(e) => tracing::warn!("removing {}: {e}", p.display()),
+        }
+    }
+}
+
+/// PP-OCR models from an older release were downloaded here before.
+pub fn ppocr_upgrade_pending(cfg: &Config) -> bool {
+    !legacy_ppocr(cfg).is_empty()
+}
+
+/// A CPU-only ONNX Runtime that an older release downloaded (into
+/// %APPDATA%), to replace with the DirectML build. A runtime set in the
+/// config or put elsewhere by hand is left alone.
+fn legacy_runtime(cfg: &Config) -> Option<PathBuf> {
+    #[cfg(feature = "onnx")]
+    {
+        if cfg.ppocr.runtime.is_some() || chidoripop_ocr_onnx::runtime_has_directml(&cfg.ppocr) {
+            return None;
+        }
+        let p = chidoripop_ocr_onnx::runtime_path(&cfg.ppocr)?;
+        let ours = crate::config::config_dir().join("runtime");
+        p.parent()
+            .is_some_and(|d| {
+                d.as_os_str().eq_ignore_ascii_case(ours.as_os_str()) || same_dir(d, &ours)
+            })
+            .then_some(p)
+    }
+    #[cfg(not(feature = "onnx"))]
+    {
+        let _ = cfg;
+        None
+    }
+}
+
+#[cfg(feature = "onnx")]
+fn same_dir(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+}
+
+/// Downloaded files from an older release to replace at startup: what
+/// the toast names, or None.
+pub fn upgrade_pending(cfg: &Config) -> Option<&'static str> {
+    match (ppocr_upgrade_pending(cfg), legacy_runtime(cfg).is_some()) {
+        (true, true) => Some("the PP-OCR models (v0.3) and ONNX Runtime (DirectML build)"),
+        (true, false) => Some("the PP-OCR models (v0.3)"),
+        (false, true) => Some("ONNX Runtime (DirectML build)"),
+        (false, false) => None,
+    }
+}
+
+/// Replaces what `upgrade_pending` found.
+pub fn upgrade(cfg: &Config, step: &dyn Fn(&str)) -> Result<()> {
+    if ppocr_upgrade_pending(cfg) {
+        upgrade_ppocr(cfg, step)?;
+    }
+    if let Some(p) = legacy_runtime(cfg) {
+        step(&format!("downloading ONNX Runtime {ORT_VERSION}"));
+        fetch_runtime(&p)?;
+    }
+    Ok(())
+}
+
+/// Deletes a runtime that was replaced while it was loaded (it was renamed
+/// aside then). Call before ONNX Runtime loads.
+pub fn remove_replaced_runtime(cfg: &Config) {
+    #[cfg(feature = "onnx")]
+    let dir = cfg
+        .ppocr
+        .runtime
+        .as_ref()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| crate::config::config_dir().join("runtime"));
+    #[cfg(not(feature = "onnx"))]
+    let dir = {
+        let _ = cfg;
+        crate::config::config_dir().join("runtime")
+    };
+    let old = dir.join(format!("{RUNTIME_FILE}.old"));
+    if old.is_file() {
+        match std::fs::remove_file(&old) {
+            Ok(()) => tracing::info!("removed the replaced runtime {}", old.display()),
+            Err(e) => tracing::warn!("removing {}: {e}", old.display()),
+        }
+    }
+}
+
+const RUNTIME_FILE: &str = "chidoripop_onnxruntime.dll";
+
+/// Fetches the current PP-OCR models (and dictionary) and deletes the
+/// older release's.
+pub fn upgrade_ppocr(cfg: &Config, step: &dyn Fn(&str)) -> Result<()> {
+    fetch_all(&ppocr_files(cfg), step)?;
+    remove_legacy_ppocr(cfg);
+    Ok(())
+}
+
 fn vocr_model(cfg: &Config) -> &str {
-    #[cfg(feature = "ppocr")]
+    #[cfg(feature = "onnx")]
     return &cfg.vocr.rec_model;
-    #[cfg(not(feature = "ppocr"))]
+    #[cfg(not(feature = "onnx"))]
     {
         let _ = cfg;
         "VOCR6.2_L_fast.onnx"
@@ -289,26 +489,60 @@ fn vocr_model(cfg: &Config) -> &str {
 /// (meiki detector, meiki vertical recognizer, PP-OCR models) the VOCR
 /// engine uses.
 fn vocr_parts(cfg: &Config) -> (bool, bool, bool) {
-    #[cfg(feature = "ppocr")]
+    #[cfg(feature = "onnx")]
     {
-        use chidoripop_ocr_ppocr::{VocrDetector, VocrVertical};
+        use chidoripop_ocr_onnx::{VocrDetector, VocrVertical};
         let v = &cfg.vocr;
         let pp = v.vertical == VocrVertical::Ppocr;
         (v.detector == VocrDetector::Meiki, !pp, pp)
     }
-    #[cfg(not(feature = "ppocr"))]
+    #[cfg(not(feature = "onnx"))]
     {
         let _ = cfg;
         (true, true, false)
     }
 }
 
+/// mida's model, into the meiki folder.
+fn mida_file(cfg: &Config, meiki_dir: &Path) -> Download {
+    #[cfg(feature = "onnx")]
+    let f = cfg.meiki.mida_model.as_str();
+    #[cfg(not(feature = "onnx"))]
+    let f = {
+        let _ = cfg;
+        "mida_l_alpha_v0.0.1.onnx"
+    };
+    (format!("{MIDA_URL}/{f}"), meiki_dir.join(f), known_hash(f))
+}
+
+/// `[meiki] detector = "mida"`.
+fn meiki_mida(cfg: &Config) -> bool {
+    #[cfg(feature = "onnx")]
+    return cfg.meiki.detector == chidoripop_ocr_onnx::MeikiDetector::Mida;
+    #[cfg(not(feature = "onnx"))]
+    {
+        let _ = cfg;
+        false
+    }
+}
+
+/// `[vocr] detector = "mida"`.
+fn vocr_mida(cfg: &Config) -> bool {
+    #[cfg(feature = "onnx")]
+    return cfg.vocr.detector == chidoripop_ocr_onnx::VocrDetector::Mida;
+    #[cfg(not(feature = "onnx"))]
+    {
+        let _ = cfg;
+        false
+    }
+}
+
 /// The textspot detector's file, when `[vocr] detector = "textspot"`.
 fn vocr_textspot(cfg: &Config) -> Option<&str> {
-    #[cfg(feature = "ppocr")]
-    return (cfg.vocr.detector == chidoripop_ocr_ppocr::VocrDetector::Textspot)
+    #[cfg(feature = "onnx")]
+    return (cfg.vocr.detector == chidoripop_ocr_onnx::VocrDetector::Textspot)
         .then_some(cfg.vocr.det_model.as_str());
-    #[cfg(not(feature = "ppocr"))]
+    #[cfg(not(feature = "onnx"))]
     {
         let _ = cfg;
         None
@@ -397,7 +631,10 @@ fn fetch_runtime(dest: &Path) -> Result<()> {
     let result = (|| {
         let zip = tmp.join("ort.zip");
         fetch(ORT_WHEEL, &zip, Some(ORT_WHEEL_SHA256))?;
-        let inner = "onnxruntime/capi/onnxruntime.dll";
+        let (ort, dml) = (
+            "onnxruntime/capi/onnxruntime.dll",
+            "onnxruntime/capi/DirectML.dll",
+        );
         run(
             "tar.exe",
             &[
@@ -405,15 +642,80 @@ fn fetch_runtime(dest: &Path) -> Result<()> {
                 zip.as_os_str(),
                 "-C".as_ref(),
                 tmp.as_os_str(),
-                inner.as_ref(),
+                ort.as_ref(),
+                dml.as_ref(),
             ],
         )?;
         let dir = dest.parent().context("bad destination")?;
         std::fs::create_dir_all(dir)?;
-        std::fs::copy(tmp.join(inner), dest)
-            .with_context(|| format!("saving {}", dest.display()))?;
+        // A loaded DLL can't be overwritten but can be renamed: the old
+        // runtime is moved aside (and deleted on the next start), this
+        // process keeps using it, the next one loads the new one.
+        if dest.exists() {
+            let old = dest.with_file_name(format!(
+                "{}.old",
+                dest.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(RUNTIME_FILE)
+            ));
+            let _ = std::fs::remove_file(&old);
+            std::fs::rename(dest, &old)
+                .with_context(|| format!("moving {} aside", dest.display()))?;
+        }
+        // DirectML.dll first: the runtime counts as the DirectML build
+        // only once both are there.
+        let dml_dest = dir.join("DirectML.dll");
+        std::fs::copy(tmp.join(dml), &dml_dest)
+            .with_context(|| format!("saving {}", dml_dest.display()))?;
+        std::fs::copy(tmp.join(ort), dest).with_context(|| format!("saving {}", dest.display()))?;
         Ok(())
     })();
     let _ = std::fs::remove_dir_all(&tmp);
     result
+}
+
+#[cfg(all(test, feature = "onnx"))]
+mod tests {
+    use super::*;
+
+    fn cfg_in(name: &str) -> (Config, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("chidoripop-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = Config::default();
+        cfg.ppocr.model_dir = Some(dir.clone());
+        (cfg, dir)
+    }
+
+    #[test]
+    fn legacy_models_are_found_and_removed() {
+        let (cfg, dir) = cfg_in("legacy");
+        assert!(!ppocr_upgrade_pending(&cfg));
+        for f in ["det/manga_det_v0.2.onnx", "rec/manga_rec_v0.2_fp16.onnx"] {
+            std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(f), b"old").unwrap();
+        }
+        std::fs::write(dir.join("keep.onnx"), b"mine").unwrap();
+        assert!(ppocr_upgrade_pending(&cfg));
+        remove_legacy_ppocr(&cfg);
+        assert!(!ppocr_upgrade_pending(&cfg));
+        assert!(dir.join("keep.onnx").is_file());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Downloads the v0.3 files (27 MB) over a v0.2 install.
+    #[test]
+    #[ignore]
+    fn upgrade_replaces_v02() {
+        let (cfg, dir) = cfg_in("upgrade");
+        std::fs::create_dir_all(dir.join("det")).unwrap();
+        std::fs::write(dir.join("det/manga_det_v0.2.onnx"), b"old").unwrap();
+        std::fs::write(dir.join("ppocrv6_dict.txt"), b"v0.2 dictionary").unwrap();
+        upgrade_ppocr(&cfg, &|s| eprintln!("{s}")).unwrap();
+        assert!(!ppocr_upgrade_pending(&cfg));
+        for (url, dest, sha) in ppocr_files(&cfg) {
+            let got = file_sha256(&dest).unwrap();
+            assert_eq!(Some(got.as_str()), sha, "{url}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

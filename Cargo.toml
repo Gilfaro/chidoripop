@@ -5,7 +5,7 @@ members = [
     "crates/capture",
     "crates/ocr-oneocr",
     "crates/ocr-screenai",
-    "crates/ocr-ppocr",
+    "crates/ocr-onnx",
     "crates/anki",
     "crates/ipc",
     "app",
@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/Gilfaro/chidoripop"
@@ -23,7 +23,7 @@ chidoripop-core = { path = "crates/core" }
 chidoripop-capture = { path = "crates/capture" }
 chidoripop-ocr-oneocr = { path = "crates/ocr-oneocr" }
 chidoripop-ocr-screenai = { path = "crates/ocr-screenai" }
-chidoripop-ocr-ppocr = { path = "crates/ocr-ppocr" }
+chidoripop-ocr-onnx = { path = "crates/ocr-onnx" }
 chidoripop-anki = { path = "crates/anki" }
 chidoripop-ipc = { path = "crates/ipc" }
 
@@ -40,7 +40,7 @@ fast_image_resize = "6"
 windows = "0.62"
 dirs = "7"
 # The Hachidori relay, hosted when [relay] is enabled (library only, no CLI).
-hachidori-relay = { git = "https://github.com/Gilfaro/hachidori-relay", rev = "dbc137ef34514e89ce3ba47b613f76b8ee1f58cb", default-features = false }
+hachidori-relay = { git = "https://github.com/Gilfaro/hachidori-relay", rev = "4d765031847f3f2314ae4d9b3c42922a1f99e857", default-features = false }
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 
 [profile.release]

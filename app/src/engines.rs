@@ -17,14 +17,14 @@ pub fn create(kind: EngineKind, cfg: &Config) -> Result<Box<dyn OcrEngine>> {
             cfg.screenai.dir.as_deref(),
             cfg.screenai.light_mode,
         )?)),
-        #[cfg(feature = "ppocr")]
-        EngineKind::PpOcr => Ok(Box::new(chidoripop_ocr_ppocr::PpOcr::new(&cfg.ppocr)?)),
-        #[cfg(feature = "ppocr")]
-        EngineKind::Meiki => Ok(Box::new(chidoripop_ocr_ppocr::Meiki::new(
+        #[cfg(feature = "onnx")]
+        EngineKind::PpOcr => Ok(Box::new(chidoripop_ocr_onnx::PpOcr::new(&cfg.ppocr)?)),
+        #[cfg(feature = "onnx")]
+        EngineKind::Meiki => Ok(Box::new(chidoripop_ocr_onnx::Meiki::new(
             &cfg.meiki, &cfg.ppocr,
         )?)),
-        #[cfg(feature = "ppocr")]
-        EngineKind::Vocr => Ok(Box::new(chidoripop_ocr_ppocr::Meiki::with_vocr(
+        #[cfg(feature = "onnx")]
+        EngineKind::Vocr => Ok(Box::new(chidoripop_ocr_onnx::Meiki::with_vocr(
             &cfg.meiki, &cfg.vocr, &cfg.ppocr,
         )?)),
         #[allow(unreachable_patterns)]

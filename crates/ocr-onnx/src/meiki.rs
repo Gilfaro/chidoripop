@@ -7,6 +7,7 @@
 //! The `vocr` engine (`Meiki::with_vocr`) reads horizontal lines with
 //! vita-vn-ocr's VOCR recognizer and vertical ones with meiki's.
 
+use crate::mida::Mida;
 use crate::textspot::Textspot;
 use crate::vocr::{Vocr, VocrConfig, VocrDetector, VocrVertical};
 use crate::{Model, PpOcr, PpOcrConfig, environment, locate, ortx, place_glyphs};
@@ -36,6 +37,17 @@ pub enum MeikiRecognizer {
     Ppocr,
 }
 
+/// The line detector of the meiki engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MeikiDetector {
+    #[default]
+    Meiki,
+    /// rtr46/mida: meiki's author's experimental line detector (smaller,
+    /// faster; horizontal and vertical lines).
+    Mida,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MeikiConfig {
@@ -44,6 +56,10 @@ pub struct MeikiConfig {
     pub det_model: String,
     pub rec_model: String,
     pub vrec_model: String,
+    /// "meiki" (default) or "mida" (`mida_model`, in `model_dir`).
+    pub detector: MeikiDetector,
+    /// mida's model; also `[vocr] detector = "mida"`'s.
+    pub mida_model: String,
     pub det_threshold: f32,
     pub rec_threshold: f32,
     pub recognizer: MeikiRecognizer,
@@ -58,6 +74,8 @@ impl Default for MeikiConfig {
             det_model: "meiki.text.detect.v0.1.960x544.onnx".into(),
             rec_model: "meiki.text.rec.v0.960x32.onnx".into(),
             vrec_model: "meiki.text.rec.v0.vertical.32x480.onnx".into(),
+            detector: MeikiDetector::Meiki,
+            mida_model: "mida_l_alpha_v0.0.1.onnx".into(),
             det_threshold: 0.5,
             rec_threshold: 0.1,
             recognizer: MeikiRecognizer::Meiki,
@@ -70,6 +88,7 @@ pub struct Meiki {
     /// meiki's detector, unless textspot replaces it.
     det: Option<Model>,
     textspot: Option<Textspot>,
+    mida: Option<Mida>,
     rec: Option<Model>,
     vrec: Option<Model>,
     ppocr: Option<PpOcr>,
@@ -128,20 +147,35 @@ impl Meiki {
         };
         let load =
             |file: &str| -> Result<Model> { Model::load(env, &meiki_dir()?.join(file), &cpu) };
+        // mida is fine on DirectML (the same text on the samples) and
+        // 2–3× faster there (14–19 ms against 31–47 on a 4-core laptop's
+        // iGPU): it follows [ppocr] directml.
+        let mida_cfg = onnx;
         if let Some(v) = vocr {
             let vdir = locate(v.model_dir.as_deref(), "models/vocr")
                 .context("VOCR model missing (tray → OCR engine → Download)")?;
-            let (det, textspot) = match v.detector {
-                VocrDetector::Meiki => (Some(load(&cfg.det_model)?), None),
+            let (det, textspot, mida) = match v.detector {
+                VocrDetector::Meiki => (Some(load(&cfg.det_model)?), None, None),
                 VocrDetector::Textspot => (
                     None,
                     Some(Textspot::load(env, &vdir.join(&v.det_model), &cpu)?),
+                    None,
+                ),
+                VocrDetector::Mida => (
+                    None,
+                    None,
+                    Some(Mida::load(
+                        env,
+                        &meiki_dir()?.join(&cfg.mida_model),
+                        mida_cfg,
+                    )?),
                 ),
             };
             let pp_vertical = v.vertical == VocrVertical::Ppocr;
             return Ok(Self {
                 det,
                 textspot,
+                mida,
                 rec: None,
                 vrec: if pp_vertical {
                     None
@@ -166,9 +200,21 @@ impl Meiki {
             ),
             MeikiRecognizer::Ppocr => (None, None, Some(PpOcr::new_rec_only(onnx)?)),
         };
+        let (det, mida) = match cfg.detector {
+            MeikiDetector::Meiki => (Some(load(&cfg.det_model)?), None),
+            MeikiDetector::Mida => (
+                None,
+                Some(Mida::load(
+                    env,
+                    &meiki_dir()?.join(&cfg.mida_model),
+                    mida_cfg,
+                )?),
+            ),
+        };
         Ok(Self {
-            det: Some(load(&cfg.det_model)?),
+            det,
             textspot: None,
+            mida,
             rec,
             vrec,
             ppocr,
@@ -206,6 +252,20 @@ impl Meiki {
                             (b.x1 + p).min(w).ceil(),
                             (b.y1 + p).min(h).ceil(),
                         ],
+                        b.vertical,
+                    )
+                })
+                .filter(|(b, _)| b[2] - b[0] >= 2.0 && b[3] - b[1] >= 2.0)
+                .unzip());
+        }
+        if let Some(m) = &mut self.mida {
+            // Already padded (vita-vn-ocr's frame pad), rounded outward.
+            return Ok(m
+                .detect(img)?
+                .iter()
+                .map(|b| {
+                    (
+                        [b.x0.floor(), b.y0.floor(), b.x1.ceil(), b.y1.ceil()],
                         b.vertical,
                     )
                 })
@@ -273,7 +333,10 @@ impl Meiki {
             // px; textspot's tight boxes plus its "k6v4" pad (6 across the
             // line's ends, 4 above and below, at 544 px).
             let k = |n: f32| (n * img.height as f32 / 544.0).round_ties_even().max(2.0);
-            let (px, py) = if self.textspot.is_some() {
+            let (px, py) = if self.mida.is_some() {
+                // mida's boxes carry their pad already.
+                (0.0, 0.0)
+            } else if self.textspot.is_some() {
                 (k(6.0), k(4.0))
             } else {
                 (k(4.0), k(4.0))
@@ -366,6 +429,11 @@ impl Meiki {
             line.glyphs = place_glyphs(rect, vertical, &centers);
             result.lines.push(line);
         }
+        // Detector boxes can run past the text (mida's by a line's thickness
+        // at each end): the line box ends where its glyphs do.
+        for l in &mut result.lines {
+            trim_to_glyphs(l);
+        }
         Ok(result)
     }
 
@@ -441,6 +509,25 @@ impl Meiki {
             }
         }
         Ok(())
+    }
+}
+
+/// Shrinks an axis-aligned line box along its reading axis to its glyphs.
+fn trim_to_glyphs(l: &mut Line) {
+    let (Some(first), Some(last)) = (l.glyphs.first(), l.glyphs.last()) else {
+        return;
+    };
+    let q = &mut l.quad.0;
+    if l.vertical {
+        let (y0, y1) = (first.rect.y, last.rect.bottom());
+        if y1 > y0 {
+            (q[0][1], q[1][1], q[2][1], q[3][1]) = (y0, y0, y1, y1);
+        }
+    } else {
+        let (x0, x1) = (first.rect.x, last.rect.right());
+        if x1 > x0 {
+            (q[0][0], q[1][0], q[2][0], q[3][0]) = (x0, x1, x1, x0);
+        }
     }
 }
 
@@ -593,7 +680,14 @@ impl OcrEngine for Meiki {
         if let Some(pp) = &mut self.ppocr {
             // PP-OCR's recognizer was trained on DB boxes, which are looser.
             let quads: Vec<[[f32; 2]; 4]> = boxes.iter().map(|&b| loose_quad(b, img)).collect();
-            return pp.read_boxes(img, &quads);
+            // mida knows each line's orientation; meiki's boxes leave it to
+            // PP-OCR's aspect rule ([ppocr] vertical_ratio).
+            let orient = self.mida.is_some().then_some(vert.as_slice());
+            let mut result = pp.read_boxes_as(img, &quads, orient)?;
+            for l in &mut result.lines {
+                trim_to_glyphs(l);
+            }
+            return Ok(result);
         }
         self.read(img, &boxes, &vert)
     }

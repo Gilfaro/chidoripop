@@ -25,7 +25,8 @@ pub struct VocrConfig {
     /// Line detector: "meiki" (default: meiki's detector, any layout) or
     /// "textspot" (vita-vn-ocr's textspot-desktop research detector: tight
     /// boxes, faster, best on dialogue boxes and crop OCR of VN text, weak on
-    /// manga and dense pages).
+    /// manga and dense pages) or "mida" (rtr46/mida, meiki's author's
+    /// experimental detector, `[meiki] mida_model`).
     pub detector: VocrDetector,
     /// The textspot detector's model, in `model_dir`.
     pub det_model: String,
@@ -44,6 +45,9 @@ pub enum VocrDetector {
     #[default]
     Meiki,
     Textspot,
+    /// rtr46/mida (`[meiki] mida_model`): faster than meiki's detector,
+    /// finds vertical lines too.
+    Mida,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

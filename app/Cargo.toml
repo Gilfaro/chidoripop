@@ -13,10 +13,10 @@ name = "chidoripop"
 path = "src/main.rs"
 
 [features]
-default = ["oneocr", "screenai", "ppocr", "webview"]
+default = ["oneocr", "screenai", "onnx", "webview"]
 oneocr = ["dep:chidoripop-ocr-oneocr"]
 screenai = ["dep:chidoripop-ocr-screenai"]
-ppocr = ["dep:chidoripop-ocr-ppocr"]
+onnx = ["dep:chidoripop-ocr-onnx"]
 webview = ["dep:wry"]
 
 [dependencies]
@@ -24,7 +24,7 @@ chidoripop-core.workspace = true
 chidoripop-capture.workspace = true
 chidoripop-ocr-oneocr = { workspace = true, optional = true }
 chidoripop-ocr-screenai = { workspace = true, optional = true }
-chidoripop-ocr-ppocr = { workspace = true, optional = true }
+chidoripop-ocr-onnx = { workspace = true, optional = true }
 chidoripop-anki.workspace = true
 chidoripop-ipc.workspace = true
 anyhow.workspace = true
@@ -37,7 +37,7 @@ tracing-subscriber.workspace = true
 dirs.workspace = true
 wry = { version = "0.57", optional = true }
 tao = "0.37"
-global-hotkey = "0.9"
+global-hotkey = "0.10"
 tray-icon = "0.26"
 tungstenite = "0.30"
 sha2 = "0.11"

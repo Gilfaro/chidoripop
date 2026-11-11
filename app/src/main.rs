@@ -40,6 +40,10 @@ enum Ev {
     CursorHit,
     /// A model download finished (tray: OCR engine > Download ...).
     Downloaded(EngineKind, Result<(), String>),
+    /// Files from an older release (PP-OCR models, the CPU-only runtime)
+    /// were replaced: the configured engine, whether it was usable before,
+    /// and the outcome.
+    Upgraded(EngineKind, bool, Result<(), String>),
     /// News from the hosted Hachidori relay ([relay] in config.toml).
     Relay(RelayEvent),
 }
@@ -350,6 +354,10 @@ struct App {
     downloading: Option<EngineKind>,
     /// Shown once the tray is up (engine fallback at startup).
     startup_note: Option<String>,
+    /// Files from an older release to replace once the tray is up: the
+    /// configured engine, whether it was usable at startup, and what the
+    /// toast names.
+    upgrade: Option<(EngineKind, bool, &'static str)>,
     pending: HashMap<u64, Pending>,
     next_bridge: u64,
     host_ready: bool,
@@ -836,6 +844,46 @@ impl App {
         }
     }
 
+    /// At startup, when files from an older release are on disk (PP-OCR
+    /// models, a CPU-only runtime): fetches the current ones and deletes
+    /// the old ones (a loaded runtime on the next start).
+    fn start_upgrade(&mut self, wanted: EngineKind, was_ok: bool, what: &str) {
+        self.downloading = Some(EngineKind::PpOcr);
+        self.toast(format!("updating {what}…"));
+        let (cfg, proxy) = (self.cfg.clone(), self.proxy.clone());
+        let _ = std::thread::Builder::new()
+            .name("download".into())
+            .spawn(move || {
+                let p = proxy.clone();
+                let step = move |s: &str| {
+                    let _ = p.send_event(Ev::Status(s.to_string()));
+                };
+                let r = models::upgrade(&cfg, &step).map_err(|e| format!("{e:#}"));
+                let _ = proxy.send_event(Ev::Upgraded(wanted, was_ok, r));
+            });
+    }
+
+    fn finish_upgrade(&mut self, wanted: EngineKind, was_ok: bool, r: Result<(), String>) {
+        self.downloading = None;
+        self.refresh_engines();
+        match r {
+            Ok(()) => {
+                self.toast("downloaded files updated".to_string());
+                // Back to the configured engine if startup had to fall
+                // back, or reload it if it couldn't start.
+                if models::available(wanted, &self.cfg)
+                    && (self.cfg.general.engine != wanted || !was_ok)
+                {
+                    self.set_engine(wanted);
+                }
+            }
+            Err(e) => {
+                tracing::error!("update: {e}");
+                self.toast(format!("update failed: {e}"));
+            }
+        }
+    }
+
     /// Rebuilds the OCR engine submenu from what's on disk.
     fn refresh_engines(&self) {
         let m = &self.menus;
@@ -1269,6 +1317,12 @@ fn main() {
     if !cfg_path.exists() {
         let _ = cfg.save(&cfg_path);
     } else if load_err.is_none() {
+        if cfg.migrate() {
+            tracing::info!("config: switched PP-OCR to the v0.3 models");
+            if let Err(e) = cfg.save(&cfg_path) {
+                tracing::warn!("config: {e:#}");
+            }
+        }
         // After an upgrade: show the new options in the file.
         match cfg.add_missing(&cfg_path) {
             Ok(true) => tracing::info!("config: added the new options with their defaults"),
@@ -1279,6 +1333,15 @@ fn main() {
     if let Some(k) = engine {
         cfg.general.engine = k;
     }
+    // PP-OCR models from an older release on disk: fetch the current ones
+    // in the background (then the old ones are deleted) and switch back
+    // to the configured engine once they're in.
+    let wanted = cfg.general.engine;
+    // A CPU-only ONNX Runtime from an older release: replaced by the
+    // DirectML build the same way (used from the next start).
+    models::remove_replaced_runtime(&cfg);
+    let upgrade =
+        models::upgrade_pending(&cfg).map(|what| (wanted, models::available(wanted, &cfg), what));
     // The configured engine's files are gone: use one that's there, for
     // this run only (the config keeps the choice).
     let mut startup_note = None;
@@ -1292,6 +1355,9 @@ fn main() {
         ));
         tracing::warn!("{}", startup_note.as_deref().unwrap_or_default());
         cfg.general.engine = k;
+    }
+    if upgrade.is_some() {
+        startup_note = None;
     }
     tracing::info!(
         "chidoripop {} starting; config {}",
@@ -1353,6 +1419,7 @@ fn main() {
         rebinding: false,
         downloading: None,
         startup_note,
+        upgrade,
         pending: HashMap::new(),
         next_bridge: 1,
         host_ready: false,
@@ -1385,6 +1452,9 @@ fn main() {
                 app.apply_relay();
                 if let Some(n) = app.startup_note.take() {
                     app.toast(n);
+                }
+                if let Some((k, ok, what)) = app.upgrade.take() {
+                    app.start_upgrade(k, ok, what);
                 }
                 match app.cfg.overlay.host {
                     #[cfg(feature = "webview")]
@@ -1452,6 +1522,7 @@ fn main() {
                 Ev::Host(json) => app.on_host(&json),
                 Ev::Rebind(a, c) => app.finish_rebind(a, c),
                 Ev::Downloaded(k, r) => app.finish_download(k, r),
+                Ev::Upgraded(k, ok, r) => app.finish_upgrade(k, ok, r),
                 Ev::Relay(e) => app.on_relay(e),
                 Ev::Hotkey(id) => {
                     if let Some(a) = app.hotkeys.get(&id).copied() {

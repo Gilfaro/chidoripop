@@ -192,13 +192,11 @@ impl<S: Sink> Controller<S> {
                     key.as_deref(),
                 ),
                 Some(Cmd::Reload(cfg)) => {
-                    let engine_changed = cfg.general.engine != self.cfg.general.engine;
                     self.cfg = *cfg;
                     self.detector.params = change_params(&self.cfg);
-                    if engine_changed {
-                        let _ = self.engine();
-                        self.reread();
-                    }
+                    // Re-read with the new settings, as an engine switch does.
+                    let _ = self.engine();
+                    self.reread();
                 }
                 Some(Cmd::Quit) => return,
             }
@@ -219,7 +217,7 @@ impl<S: Sink> Controller<S> {
                         e.name(),
                         t.elapsed().as_millis()
                     );
-                    #[cfg(feature = "ppocr")]
+                    #[cfg(feature = "onnx")]
                     if matches!(
                         want,
                         EngineKind::PpOcr | EngineKind::Meiki | EngineKind::Vocr

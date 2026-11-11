@@ -8,7 +8,8 @@
 //! `extra` is how many OCR characters no line matched.
 //! Variants: `vocr-textspot`, `vocr-ppv` / `vocr-mv` (PP-OCR's / meiki's
 //! recognizer for vertical lines) and combinations (`vocr-textspot-mv`);
-//! `meiki-ppocr` (meiki's detector, PP-OCR's recognizer).
+//! `meiki-ppocr` (meiki's detector, PP-OCR's recognizer), `meiki-mida`,
+//! `vocr-mida` (rtr46/mida's detector) and `meiki-mida-ppocr`.
 use chidoripop::config::{Config, EngineKind};
 use chidoripop_core::BgraImage;
 use std::collections::BTreeMap;
@@ -87,18 +88,27 @@ fn main() -> anyhow::Result<()> {
         } else {
             let mut cfg = cfg.clone();
             let kind: EngineKind = match name.as_str() {
-                "meiki-ppocr" => {
-                    cfg.meiki.recognizer = chidoripop_ocr_ppocr::MeikiRecognizer::Ppocr;
+                n if n.starts_with("meiki-") => {
+                    for opt in n["meiki-".len()..].split('-') {
+                        match opt {
+                            "ppocr" => {
+                                cfg.meiki.recognizer = chidoripop_ocr_onnx::MeikiRecognizer::Ppocr
+                            }
+                            "mida" => cfg.meiki.detector = chidoripop_ocr_onnx::MeikiDetector::Mida,
+                            o => anyhow::bail!("meiki option {o:?}: ppocr, mida"),
+                        }
+                    }
                     EngineKind::Meiki
                 }
                 n if n.starts_with("vocr-") => {
-                    use chidoripop_ocr_ppocr::{VocrDetector, VocrVertical};
+                    use chidoripop_ocr_onnx::{VocrDetector, VocrVertical};
                     for opt in n["vocr-".len()..].split('-') {
                         match opt {
                             "textspot" => cfg.vocr.detector = VocrDetector::Textspot,
+                            "mida" => cfg.vocr.detector = VocrDetector::Mida,
                             "ppv" => cfg.vocr.vertical = VocrVertical::Ppocr,
                             "mv" => cfg.vocr.vertical = VocrVertical::Meiki,
-                            o => anyhow::bail!("vocr option {o:?}: textspot, ppv, mv"),
+                            o => anyhow::bail!("vocr option {o:?}: textspot, mida, ppv, mv"),
                         }
                     }
                     EngineKind::Vocr

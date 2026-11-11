@@ -53,11 +53,11 @@ pub struct Config {
 }
 
 // Re-exported so the config file layout lives in one place.
-#[cfg(feature = "ppocr")]
+#[cfg(feature = "onnx")]
 mod chidoripop_ppocr_cfg {
-    pub use chidoripop_ocr_ppocr::{MeikiConfig, PpOcrConfig, VocrConfig};
+    pub use chidoripop_ocr_onnx::{MeikiConfig, PpOcrConfig, VocrConfig};
 }
-#[cfg(not(feature = "ppocr"))]
+#[cfg(not(feature = "onnx"))]
 mod chidoripop_ppocr_cfg {
     #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
     pub struct PpOcrConfig {}
@@ -324,6 +324,16 @@ impl Config {
         }
     }
 
+    /// Moves settings an older version wrote with its defaults (the PP-OCR
+    /// v0.2 model names) to the current ones. Returns whether anything
+    /// changed, so the file can be saved.
+    pub fn migrate(&mut self) -> bool {
+        #[cfg(feature = "onnx")]
+        return self.ppocr.migrate();
+        #[cfg(not(feature = "onnx"))]
+        false
+    }
+
     /// The config as the app uses it: a hosted relay replaces the relay
     /// endpoints. Never saved (the file keeps the user's own values).
     pub fn effective(&self) -> Self {
@@ -471,6 +481,29 @@ mod tests {
     }
 
     const OLD: &str = "# my settings\n[general]\nengine = \"screenai\" # the good one\n\n[target]\nkind = \"window\"\nexe = \"game.exe\"\n";
+
+    #[cfg(feature = "onnx")]
+    #[test]
+    fn migrate_moves_ppocr_to_v03() {
+        let p = tmp(
+            "migrate",
+            "[ppocr]\ndet_model = \"det/manga_det_v0.2.onnx\"\nrec_model = \"rec\\\\manga_rec_v0.2_fp16.onnx\"\nunclip_ratio = 1.6\n",
+        );
+        let mut cfg = Config::load(&p).unwrap();
+        assert!(cfg.migrate());
+        assert_eq!(cfg.ppocr.det_model, chidoripop_ocr_onnx::DET_MODEL);
+        assert_eq!(cfg.ppocr.rec_model, chidoripop_ocr_onnx::REC_MODEL);
+        cfg.save(&p).unwrap();
+        let again = Config::load(&p).unwrap();
+        assert_eq!(again.ppocr.det_model, chidoripop_ocr_onnx::DET_MODEL);
+        assert_eq!(again.ppocr.unclip_ratio, 1.6);
+        assert!(!again.clone().migrate());
+        // A model of the user's own is left alone.
+        let mut own = again;
+        own.ppocr.rec_model = "rec/mine.onnx".into();
+        assert!(!own.migrate());
+        let _ = std::fs::remove_file(p);
+    }
 
     #[test]
     fn add_missing_keeps_the_file_and_appends_new_options() {
