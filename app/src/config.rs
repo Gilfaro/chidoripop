@@ -75,7 +75,7 @@ pub struct General {
     pub preload_engine: bool,
     /// chidoripop.log detail: "off" (no log file at all), "error", "warn",
     /// "info" (default; includes the OCR'd text), "debug", "trace".
-    /// The CHIDORIPOP_LOG environment variable overrides it.
+    /// The `CHIDORIPOP_LOG` environment variable overrides it.
     pub log: String,
 }
 impl Default for General {
@@ -215,7 +215,7 @@ pub struct ScreenAiCfg {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OverlayHost {
-    /// WebView2 inside chidoripop.exe (lightest).
+    /// `WebView2` inside chidoripop.exe (lightest).
     Webview,
     /// Separate Electron process (overlay/electron), connected over WebSocket.
     Electron,
@@ -325,17 +325,18 @@ impl Config {
     }
 
     /// Moves settings an older version wrote with its defaults (the PP-OCR
-    /// v0.2 model names) to the current ones. Returns whether anything
-    /// changed, so the file can be saved.
+    /// v0.2 and mida v0.0.1 model names, and the legacy `directml` flag) to
+    /// the current ones. Returns whether anything changed, so the file can be saved.
     pub fn migrate(&mut self) -> bool {
         #[cfg(feature = "onnx")]
-        return self.ppocr.migrate();
+        return self.ppocr.migrate() | self.meiki.migrate();
         #[cfg(not(feature = "onnx"))]
         false
     }
 
     /// The config as the app uses it: a hosted relay replaces the relay
     /// endpoints. Never saved (the file keeps the user's own values).
+    #[must_use]
     pub fn effective(&self) -> Self {
         let mut c = self.clone();
         if c.relay.enabled {
@@ -418,7 +419,7 @@ fn merge_table(
     next: &mut isize,
 ) {
     use toml_edit::Item;
-    for (key, item) in fresh.iter() {
+    for (key, item) in fresh {
         match (user.get_mut(key), item) {
             (Some(Item::Table(u)), Item::Table(f)) => merge_table(u, f, overwrite, next),
             (Some(Item::Value(u)), Item::Value(f)) => {
@@ -503,6 +504,46 @@ mod tests {
         own.ppocr.rec_model = "rec/mine.onnx".into();
         assert!(!own.migrate());
         let _ = std::fs::remove_file(p);
+    }
+
+    #[cfg(feature = "onnx")]
+    #[test]
+    fn migrate_moves_mida_to_v003() {
+        let mut cfg: Config =
+            toml::from_str("[meiki]\nmida_model = \"mida_l_alpha_v0.0.1.onnx\"\n").unwrap();
+        assert!(cfg.migrate());
+        assert_eq!(cfg.meiki.mida_model, chidoripop_ocr_onnx::MIDA_MODEL);
+        assert!(!cfg.migrate());
+        cfg.meiki.mida_model = "mida_s_alpha_v0.0.2.onnx".into();
+        assert!(!cfg.migrate());
+    }
+
+    #[cfg(feature = "onnx")]
+    #[test]
+    fn migrate_moves_directml_to_webgpu() {
+        for old_val in ["true", "false"] {
+            let p = tmp(
+                &format!("migrate-dml-{old_val}"),
+                &format!("[ppocr]\ndirectml = {old_val}\n"),
+            );
+            let mut cfg = Config::load(&p).unwrap();
+            assert!(cfg.ppocr.webgpu);
+            assert!(cfg.migrate());
+            cfg.save(&p).unwrap();
+            let text = std::fs::read_to_string(&p).unwrap();
+            assert!(text.contains("webgpu = true"), "{text}");
+            assert!(!text.contains("directml"), "{text}");
+            let mut again = Config::load(&p).unwrap();
+            assert!(again.ppocr.webgpu);
+            assert!(!again.migrate());
+            let _ = std::fs::remove_file(p);
+        }
+
+        // Explicit `webgpu = false` is preserved untouched.
+        let mut cpu_cfg: Config = toml::from_str("[ppocr]\nwebgpu = false\n").unwrap();
+        assert!(!cpu_cfg.ppocr.webgpu);
+        assert!(!cpu_cfg.migrate());
+        assert!(!cpu_cfg.ppocr.webgpu);
     }
 
     #[test]

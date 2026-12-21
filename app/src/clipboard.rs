@@ -16,13 +16,13 @@ pub fn set_text(text: &str) {
         }
         let _ = EmptyClipboard();
         if let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) {
-            let p = GlobalLock(mem) as *mut u16;
-            if !p.is_null() {
+            let p = GlobalLock(mem).cast::<u16>();
+            if p.is_null() {
+                let _ = windows::Win32::Foundation::GlobalFree(Some(HGLOBAL(mem.0)));
+            } else {
                 std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
                 let _ = GlobalUnlock(mem);
                 let _ = SetClipboardData(CF_UNICODETEXT, Some(HANDLE(mem.0)));
-            } else {
-                let _ = windows::Win32::Foundation::GlobalFree(Some(HGLOBAL(mem.0)));
             }
         }
         let _ = CloseClipboard();

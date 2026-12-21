@@ -45,12 +45,32 @@ body.debug .g {
   right: 16px;
   bottom: 16px;
   max-width: 40vw;
-  padding: 6px 10px;
+  padding: 8px 14px;
   border-radius: 6px;
-  background: rgba(20, 20, 28, 0.85);
-  color: #eee;
-  font: 13px/1.4 "Segoe UI", sans-serif;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-left: 3px solid #3daee9;
+  background: rgba(35, 38, 41, 0.94);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.36);
+  color: #eff0f1;
+  font: 13px/1.45 "Segoe UI", sans-serif;
   pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(4px);
+  transition: opacity 150ms ease, transform 150ms ease, visibility 0s linear 150ms;
+}
+#toast.visible {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+  transition: opacity 150ms ease, transform 150ms ease, visibility 0s;
+}
+@media (prefers-reduced-motion: reduce) {
+  #toast,
+  #toast.visible {
+    transform: none;
+    transition: none;
+  }
 }
 
 /* Overlay toggled off. Not visibility: Hachidori's popup cards set

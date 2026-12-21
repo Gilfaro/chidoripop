@@ -50,11 +50,11 @@ The overlay never takes focus from the game, is click-through except over text, 
 |---|---|---|
 | **OneOCR** | Windows Snipping Tool, set up via owocr | Accurate, the default. |
 | **Screen AI** | Google Chrome's OCR, set up via owocr | Fast to load. |
-| **PP-OCR** | [PP-OCRv6_manga](https://huggingface.co/Kellenok/PP-OCRv6_manga) v0.3 (Apache-2.0) and its character language model, downloaded from the tray | Good on manga and stylized text; optional DirectML GPU mode. |
+| **PP-OCR** | [PP-OCRv6_manga](https://huggingface.co/Kellenok/PP-OCRv6_manga) v0.3 (Apache-2.0) and its character language model, downloaded from the tray | Good on manga and stylized text; WebGPU (D3D12) GPU mode on by default. |
 | **meikiocr** | [meiki](https://huggingface.co/rtr46) (LGPL-3.0), downloaded from the tray | Trained on game text. |
 | **VOCR** | [vita-vn-ocr](https://github.com/bee-san/vita-vn-ocr)'s VOCR6.2-L recognizer (GPL-3.0-or-later, weights for non-commercial use only) with meiki's detector, downloaded from the tray | Trained on visual-novel dialogue; about twice as fast as meikiocr. VOCR reads only horizontal lines, so vertical lines go to PP-OCR's recognizer (downloaded with it). |
 
-PP-OCR, meikiocr and VOCR run on [ONNX Runtime](https://onnxruntime.ai) (MIT), which is downloaded with them: its DirectML build with DirectML.dll (25 MB), which also runs on the CPU. A CPU-only runtime that an older version downloaded is replaced automatically on the first start after the update and used from the start after that. Switching engines re-reads the current text with the new one.
+PP-OCR, meikiocr and VOCR run on [ONNX Runtime](https://onnxruntime.ai) (MIT), which is downloaded with them: its WebGPU build (1.27.0, D3D12 via Dawn), which also runs on the CPU (`[ppocr] webgpu = false`). A CPU-only or DirectML runtime that an older version downloaded is replaced automatically on the first start after the update and used from the start after that. Switching engines re-reads the current text with the new one.
 
 # Hotkeys
 
@@ -66,7 +66,7 @@ PP-OCR, meikiocr and VOCR run on [ONNX Runtime](https://onnxruntime.ai) (MIT), w
 | Ctrl+Shift+A | Auto-recapture on/off |
 | Ctrl+Shift+H | Show/hide the overlay |
 
-Remap them from the tray: **Hotkeys** → pick the action → a small window opens; press the new combo there (Esc cancels, Backspace clears). In most visual novels Ctrl skips text, so Alt or F-key combos are safer.
+Remap them from the tray: **Configure Shortcuts…** opens a single dialog listing all actions with keycap previews, inline conflict reassignment, clear/reset buttons, and Restore Defaults. In most visual novels Ctrl skips text, so Alt or F-key combos are safer.
 
 # Config
 
@@ -90,7 +90,7 @@ max_wait_ms = 2500           # read anyway if the screen never settles
 furigana_ratio = 0.75        # ruby is thinner than this share of its column
 
 [ppocr]
-directml = false             # true: ~3× faster on an iGPU
+webgpu = true                # GPU acceleration via WebGPU/D3D12 (false = CPU)
 threads = 0                  # 0 = all cores
 lm = true                    # the character language model rescores lines with kana
 
@@ -129,7 +129,7 @@ PP-OCR models from v0.2 are replaced automatically: on the first start after the
 
 `[vocr] detector = "textspot"` swaps meiki's detector for vita-vn-ocr's research detector, textspot-desktop (v0.5.3-textspot-desktop.1, downloaded on the next **Download …** for VOCR). It finds tight boxes around horizontal dialogue and is about 2.5× faster. On 90 visual-novel frames it had a 0.33 % character error rate, compared with 0.88 % for the default. It suits crop OCR of a horizontal VN textbox, but it was not trained on vertical text and it is weak on manga and dense pages: the error rate was 40 % on vertical VN frames and 30 % on a mixed manga set, compared with 4.7 % and 9.4 % for the default. Upstream marks it "not adopted", and its weights are for non-commercial use only.
 
-`detector = "mida"` (in `[meiki]` or `[vocr]`) uses [mida](https://huggingface.co/rtr46/mida), an experimental line detector by meiki's author (1.75 MB, downloaded on the next **Download …** for that engine). It finds horizontal and vertical lines, takes 31–47 ms per frame on the CPU compared with about 110 ms for meiki's detector, and follows `[ppocr] directml` (14–19 ms there). On 13 VN frames (4 of them vertical) the error rate with VOCR went from 4.2 % to 0.57 %, and with meiki's detector and PP-OCR's recognizer from 4.1 % to 0.67 % (OneOCR: 1.75 %). With meiki's own recognizers, it went from 17 % to 14 %. Its author calls it experimental, and its licence is not stated.
+`detector = "mida"` (in `[meiki]` or `[vocr]`) uses [mida](https://huggingface.co/rtr46/mida), an experimental line detector by meiki's author (1.75 MB, downloaded on the next **Download …** for that engine). It finds horizontal and vertical lines, takes 31–47 ms per frame on the CPU compared with about 110 ms for meiki's detector, and follows `[ppocr] webgpu` (~2.2× faster on GPU). On 13 VN frames (4 of them vertical) the error rate with VOCR went from 4.2 % to 0.26 %, and with meiki's detector and PP-OCR's recognizer from 4.1 % to 0.26 % (OneOCR: 1.75 %). The model is v0.0.3 (`mida_l_alpha_v0.0.3.onnx`), decoded as the author's `infer_mida.py` does; v0.0.1 read the same frames at 0.41 % and 0.51 %, and a config that names v0.0.1 moves to v0.0.3 on the next start. Its author calls it experimental, and its licence is not stated.
 
 With `log = "info"` the log (`%APPDATA%\chidoripop\chidoripop.log`) contains the text that was read; set `log = "off"` to write nothing.
 
@@ -143,7 +143,7 @@ Measured on a Windows 10 laptop with a 4-core CPU and an integrated GPU:
 | Auto-recapture on a whole animated 1600×900 window | ~1.4 % of one core |
 | OneOCR, one textbox | 180–420 ms |
 | PP-OCR, one textbox / a full ebook page | 125–320 ms / 1.2–1.3 s |
-| PP-OCR with DirectML | 26–60 ms per textbox |
+| PP-OCR with WebGPU | ~2.5× faster than CPU on dense pages |
 | Memory while reading with PP-OCR | ~240 MB |
 
 # Troubleshooting

@@ -67,6 +67,23 @@ pub struct MeikiConfig {
     // Runtime, threads and DirectML come from [ppocr].
 }
 
+/// mida's model (rtr46/mida).
+pub const MIDA_MODEL: &str = "mida_l_alpha_v0.0.3.onnx";
+/// mida models older versions wrote as the default.
+const LEGACY_MIDA: [&str; 1] = ["mida_l_alpha_v0.0.1.onnx"];
+
+impl MeikiConfig {
+    /// Points a config from an older version at the current mida model.
+    /// Returns whether anything changed.
+    pub fn migrate(&mut self) -> bool {
+        let old = LEGACY_MIDA.contains(&self.mida_model.as_str());
+        if old {
+            self.mida_model = MIDA_MODEL.into();
+        }
+        old
+    }
+}
+
 impl Default for MeikiConfig {
     fn default() -> Self {
         Self {
@@ -75,7 +92,7 @@ impl Default for MeikiConfig {
             rec_model: "meiki.text.rec.v0.960x32.onnx".into(),
             vrec_model: "meiki.text.rec.v0.vertical.32x480.onnx".into(),
             detector: MeikiDetector::Meiki,
-            mida_model: "mida_l_alpha_v0.0.1.onnx".into(),
+            mida_model: MIDA_MODEL.into(),
             det_threshold: 0.5,
             rec_threshold: 0.1,
             recognizer: MeikiRecognizer::Meiki,
@@ -138,18 +155,17 @@ impl Meiki {
                 .context("meiki models missing (run scripts/fetch-models.ps1 -Meiki)")
         };
         let env = environment(&runtime)?;
-        // DirectML (ORT 1.24 / DirectML 1.15) gives wrong output for these
-        // D-FINE models (garbage boxes, low scores; 」」」」 from the
-        // recognizer) at any graph optimization level: they run on the CPU.
+        // D-FINE meiki models fail on WebGPU (ORT 1.27.0 rejects their 1D
+        // `/model/decoder/decoder/integral/MatMul` tensor), and textspot
+        // (213 KB) / VOCR (2.5 MB, unbatched per line) are 2–3× slower on
+        // WebGPU than CPU due to per-dispatch GPU overhead: keep them on CPU.
         let cpu = PpOcrConfig {
-            directml: false,
+            webgpu: false,
             ..onnx.clone()
         };
         let load =
             |file: &str| -> Result<Model> { Model::load(env, &meiki_dir()?.join(file), &cpu) };
-        // mida is fine on DirectML (the same text on the samples) and
-        // 2–3× faster there (14–19 ms against 31–47 on a 4-core laptop's
-        // iGPU): it follows [ppocr] directml.
+        // mida is bit-identical and ~2.2× faster on WebGPU: follow [ppocr] webgpu.
         let mida_cfg = onnx;
         if let Some(v) = vocr {
             let vdir = locate(v.model_dir.as_deref(), "models/vocr")
@@ -233,7 +249,10 @@ impl Meiki {
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .map(|p| ((77 * p[2] as u32 + 150 * p[1] as u32 + 29 * p[0] as u32) >> 8) as u8)
+                .map(|p| {
+                    ((77 * u32::from(p[2]) + 150 * u32::from(p[1]) + 29 * u32::from(p[0])) >> 8)
+                        as u8
+                })
                 .collect();
             let mut found = ts.detect(&grey, img.width as usize, img.height as usize)?;
             found.sort_by(|a, b| a.y0.total_cmp(&b.y0));
@@ -419,7 +438,7 @@ impl Meiki {
             let centers: Vec<(String, f32)> = text
                 .iter()
                 .zip(&accepted)
-                .map(|(ch, c)| (ch.to_string(), (c.a + c.b) / 2.0 - start))
+                .map(|(ch, c)| (ch.to_string(), f32::midpoint(c.a, c.b) - start))
                 .collect();
             let conf = accepted.iter().map(|c| c.conf).sum::<f32>() / accepted.len().max(1) as f32;
             let quad = Quad([[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]);
@@ -481,14 +500,7 @@ impl Meiki {
                 };
                 let [mut x1, mut y1, mut x2, mut y2] = [0, 1, 2, 3].map(|q| boxes[[b, j, q]]);
                 // Map tensor pixels back to the source crop, as the reference does.
-                let rect = if !vertical {
-                    if x1 >= c.eff_w {
-                        continue;
-                    }
-                    (x1, x2) = (x1.min(c.eff_w), x2.min(c.eff_w));
-                    let (sx, sy) = (c.w / c.eff_w, c.h / REC_H as f32);
-                    Rect::new(c.x + x1 * sx, c.y + y1 * sy, (x2 - x1) * sx, (y2 - y1) * sy)
-                } else {
+                let rect = if vertical {
                     if y1 >= c.eff_h {
                         continue;
                     }
@@ -499,6 +511,13 @@ impl Meiki {
                         continue;
                     }
                     r
+                } else {
+                    if x1 >= c.eff_w {
+                        continue;
+                    }
+                    (x1, x2) = (x1.min(c.eff_w), x2.min(c.eff_w));
+                    let (sx, sy) = (c.w / c.eff_w, c.h / REC_H as f32);
+                    Rect::new(c.x + x1 * sx, c.y + y1 * sy, (x2 - x1) * sx, (y2 - y1) * sy)
                 };
                 let (a, bb) = if vertical {
                     (rect.y, rect.bottom())
@@ -648,14 +667,14 @@ fn loose_quad(b: [f32; 4], img: &BgraImage) -> [[f32; 2]; 4] {
     [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
 }
 
-/// Writes BGR / 255 (the reference feeds OpenCV's BGR array) into a CHW view at (ox, oy).
+/// Writes BGR / 255 (the reference feeds `OpenCV`'s BGR array) into a CHW view at (ox, oy).
 fn fill(dst: &mut ndarray::ArrayViewMut3<f32>, img: &BgraImage, ox: usize, oy: usize) {
     let (w, h) = (img.width as usize, img.height as usize);
     for y in 0..h {
         let row = &img.data[y * w * 4..][..w * 4];
         for (x, px) in row.as_chunks::<4>().0.iter().enumerate() {
             for c in 0..3 {
-                dst[[c, oy + y, ox + x]] = px[c] as f32 / 255.0;
+                dst[[c, oy + y, ox + x]] = f32::from(px[c]) / 255.0;
             }
         }
     }
@@ -690,5 +709,19 @@ impl OcrEngine for Meiki {
             return Ok(result);
         }
         self.read(img, &boxes, &vert)
+    }
+
+    fn has_text_in_roi(&mut self, img: &BgraImage, roi: Rect) -> Result<Option<bool>> {
+        if img.width < 4 || img.height < 4 || roi.w <= 0.0 || roi.h <= 0.0 {
+            return Ok(Some(false));
+        }
+        let (boxes, _) = self.detect(img)?;
+        let pad = 24.0f32;
+        let (rx0, ry0) = (roi.x - pad, roi.y - pad);
+        let (rx1, ry1) = (roi.x + roi.w + pad, roi.y + roi.h + pad);
+        let found = boxes
+            .iter()
+            .any(|b| b[0] < rx1 && b[2] > rx0 && b[1] < ry1 && b[3] > ry0);
+        Ok(Some(found))
     }
 }

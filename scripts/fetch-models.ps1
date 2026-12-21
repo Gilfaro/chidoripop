@@ -1,11 +1,11 @@
 # Downloads the PP-OCRv6_manga ONNX models and the official ONNX Runtime.
 #
-#   .\scripts\fetch-models.ps1              # DirectML runtime (runs on the CPU too) + the models
-#   .\scripts\fetch-models.ps1 -Cpu         # the CPU-only runtime instead (newer, no DirectML.dll)
+#   .\scripts\fetch-models.ps1              # WebGPU runtime (runs on the CPU too) + the models
+#   .\scripts\fetch-models.ps1 -Cpu         # the CPU-only runtime instead (no WebGPU DLLs)
 #   .\scripts\fetch-models.ps1 -Meiki       # also the meikiocr models (engine = "meiki", LGPL-3.0)
 #   .\scripts\fetch-models.ps1 -Vocr        # also VOCR6.2-L and the meiki models it uses (engine = "vocr",
 #                                           GPL-3.0-or-later, weights for non-commercial use only)
-#   .\scriptsetch-models.ps1 -Mida        # also rtr46/mida, the experimental detector
+#   .\scripts\fetch-models.ps1 -Mida        # also rtr46/mida, the experimental detector
 #                                           ([meiki] / [vocr] detector = "mida"; licence not stated)
 #
 # Layout (next to chidoripop.exe, or the repo root while developing):
@@ -14,13 +14,12 @@
 #   models\vocr\VOCR6.2_L_fast.onnx, textspot_desktop.onnx  (only with -Vocr)
 #   runtime\chidoripop_onnxruntime.dll   (renamed so it never collides with the
 #                                    onnxruntime.dll that oneocr.dll loads)
-#   runtime\DirectML.dll            (not with -Cpu)
+#   runtime\{dxcompiler,dxil,onnxruntime_providers_shared}.dll   (not with -Cpu)
 param(
   [string]$Root = (Resolve-Path "$PSScriptRoot\.."),
   [string]$OrtVersion = "1.31.1",
-  [string]$DirectMLVersion = "1.15.4",
-  # The DirectML ORT build ships on NuGet and lags the CPU releases.
-  [string]$DmlOrtVersion = "1.24.4",
+  [string]$WebGpuOrtWheel = "https://files.pythonhosted.org/packages/df/28/016260c51c877ba5b3eba823b43107e894659e73e0ecf250eb07e801e3c2/onnxruntime_webgpu-1.27.0-cp312-cp312-win_amd64.whl",
+  [string]$WebGpuOrtSha256 = "7EF99275B13E8CB9584BD0DB7A6F00EBF76095601EECCF7D34749B89EE991C19",
   [switch]$Cpu,
   [switch]$Meiki,
   [switch]$Vocr,
@@ -109,14 +108,14 @@ if ($Vocr) {
 if ($Mida) {
   $meikiDir = Join-Path $Root "models\meiki"
   New-Item -ItemType Directory -Force $meikiDir | Out-Null
-  $dest = Join-Path $meikiDir "mida_l_alpha_v0.0.1.onnx"
-  if (Test-Path $dest) { Write-Output "have mida_l_alpha_v0.0.1.onnx" } else {
-    Write-Output "downloading mida_l_alpha_v0.0.1.onnx"
-    Invoke-WebRequest "https://huggingface.co/rtr46/mida/resolve/8503f1ccf4bc214b9c4710b5d19cba5ce422df83/mida_l_alpha_v0.0.1.onnx" -OutFile $dest
+  $dest = Join-Path $meikiDir "mida_l_alpha_v0.0.3.onnx"
+  if (Test-Path $dest) { Write-Output "have mida_l_alpha_v0.0.3.onnx" } else {
+    Write-Output "downloading mida_l_alpha_v0.0.3.onnx"
+    Invoke-WebRequest "https://huggingface.co/rtr46/mida/resolve/5b4f82070625df0ea1c3479d9b16380b78bb4535/mida_l_alpha_v0.0.3.onnx" -OutFile $dest
     $sha = (Get-FileHash $dest -Algorithm SHA256).Hash
-    if ($sha -ne "9F72BCE58B50B1837BB16E81C5C035D32D9CD45D84DCEF56F0B6FB2EF25E8AED") {
+    if ($sha -ne "B3CB966FDC221891337A6C3F04B5A862F73F788FF38B1CEC829918297C888738") {
       Remove-Item $dest
-      throw "mida_l_alpha_v0.0.1.onnx doesn't match its checksum (got $sha)"
+      throw "mida_l_alpha_v0.0.3.onnx doesn't match its checksum (got $sha)"
     }
   }
 }
@@ -125,14 +124,19 @@ $tmp = Join-Path ([IO.Path]::GetTempPath()) "chidoripop-ort-$([guid]::NewGuid())
 New-Item -ItemType Directory $tmp | Out-Null
 try {
   if (-not $Cpu) {
-    Write-Output "downloading Microsoft.ML.OnnxRuntime.DirectML $DmlOrtVersion"
-    Invoke-WebRequest "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime.DirectML/$DmlOrtVersion" -OutFile "$tmp\ort.zip"
+    Write-Output "downloading onnxruntime-webgpu 1.27.0"
+    Invoke-WebRequest $WebGpuOrtWheel -OutFile "$tmp\ort.zip"
+    $sha = (Get-FileHash "$tmp\ort.zip" -Algorithm SHA256).Hash
+    if ($sha -ne $WebGpuOrtSha256) {
+      throw "onnxruntime-webgpu wheel doesn't match its checksum (got $sha)"
+    }
     Expand-Archive "$tmp\ort.zip" "$tmp\ort"
-    Copy-Item "$tmp\ort\runtimes\win-x64\native\onnxruntime.dll" "$runtime\chidoripop_onnxruntime.dll" -Force
-    Write-Output "downloading Microsoft.AI.DirectML $DirectMLVersion"
-    Invoke-WebRequest "https://www.nuget.org/api/v2/package/Microsoft.AI.DirectML/$DirectMLVersion" -OutFile "$tmp\dml.zip"
-    Expand-Archive "$tmp\dml.zip" "$tmp\dml"
-    Copy-Item "$tmp\dml\bin\x64-win\DirectML.dll" "$runtime\DirectML.dll" -Force
+    foreach ($dll in "dxil.dll", "dxcompiler.dll", "onnxruntime_providers_shared.dll") {
+      Copy-Item "$tmp\ort\onnxruntime\capi\$dll" "$runtime\$dll" -Force
+    }
+    Copy-Item "$tmp\ort\onnxruntime\capi\onnxruntime.dll" "$runtime\chidoripop_onnxruntime.dll" -Force
+    $oldDml = Join-Path $runtime "DirectML.dll"
+    if (Test-Path $oldDml) { Remove-Item $oldDml -Force }
   } else {
     Write-Output "downloading onnxruntime-win-x64-$OrtVersion"
     Invoke-WebRequest "https://github.com/microsoft/onnxruntime/releases/download/v$OrtVersion/onnxruntime-win-x64-$OrtVersion.zip" -OutFile "$tmp\ort.zip"

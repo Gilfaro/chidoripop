@@ -2,7 +2,12 @@ use crate::ScreenRect;
 use anyhow::{Result, bail};
 use chidoripop_core::BgraImage;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, COLORONCOLOR, CreateCompatibleBitmap,
+    CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HALFTONE,
+    HBITMAP, HDC, HGDIOBJ, ReleaseDC, SRCCOPY, SelectObject, SetBrushOrgEx, SetStretchBltMode,
+    StretchBlt,
+};
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 
 const PW_CLIENTONLY: u32 = 0x1;
@@ -54,7 +59,7 @@ impl MemBitmap {
                 0,
                 self.h as u32,
                 Some(data.as_mut_ptr().cast()),
-                &mut info,
+                &raw mut info,
                 DIB_RGB_COLORS,
             )
         };
@@ -150,8 +155,8 @@ pub fn capture_screen_scaled_mode(
     }
 }
 
-/// Renders a window's client area with PrintWindow (works when covered,
-/// for most DirectX windows thanks to PW_RENDERFULLCONTENT).
+/// Renders a window's client area with `PrintWindow` (works when covered,
+/// for most DirectX windows thanks to `PW_RENDERFULLCONTENT`).
 pub fn capture_window(hwnd: isize, client_w: i32, client_h: i32) -> Result<BgraImage> {
     if client_w <= 0 || client_h <= 0 {
         bail!("window has an empty client area");

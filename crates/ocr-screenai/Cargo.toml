@@ -3,6 +3,10 @@ name = "chidoripop-ocr-screenai"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Chrome Screen AI OCR engine for chidoripop"
 
 [dependencies]
 chidoripop-core.workspace = true
@@ -11,3 +15,6 @@ libloading.workspace = true
 dirs.workspace = true
 tracing.workspace = true
 prost = "0.14"
+
+[lints]
+workspace = true

@@ -3,9 +3,16 @@ name = "chidoripop-ocr-oneocr"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "OneOCR (Snipping Tool OCR) engine for chidoripop"
 
 [dependencies]
 chidoripop-core.workspace = true
 anyhow.workspace = true
 libloading.workspace = true
 dirs.workspace = true
+
+[lints]
+workspace = true

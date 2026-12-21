@@ -1,6 +1,6 @@
 //! Single-frame screen capture (no recording) and cheap change detection.
 //!
-//! * `gdi`: BitBlt from the screen or PrintWindow — cheap, no border flash.
+//! * `gdi`: `BitBlt` from the screen or `PrintWindow` — cheap, no border flash.
 //! * `wgc`: Windows Graphics Capture, one frame then torn down — works for
 //!   covered/GPU windows where GDI returns black.
 //!
@@ -39,6 +39,7 @@ impl ScreenRect {
         self.w <= 0 || self.h <= 0
     }
     /// Intersection with `o`.
+    #[must_use]
     pub fn clip(&self, o: &Self) -> Self {
         let l = self.x.max(o.x);
         let t = self.y.max(o.y);
@@ -71,12 +72,12 @@ pub fn monitor_of(r: ScreenRect) -> ScreenRect {
             right: r.x + r.w.max(1),
             bottom: r.y + r.h.max(1),
         };
-        let mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+        let mon = MonitorFromRect(&raw const rc, MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        if GetMonitorInfoW(mon, &mut info).as_bool() {
+        if GetMonitorInfoW(mon, &raw mut info).as_bool() {
             let m = info.rcMonitor;
             ScreenRect::new(m.left, m.top, m.right - m.left, m.bottom - m.top)
         } else {
@@ -87,7 +88,10 @@ pub fn monitor_of(r: ScreenRect) -> ScreenRect {
 
 /// Bounds of the whole virtual desktop.
 pub fn virtual_screen() -> ScreenRect {
-    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
     unsafe {
         ScreenRect::new(
             GetSystemMetrics(SM_XVIRTUALSCREEN),

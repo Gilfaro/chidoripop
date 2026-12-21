@@ -70,7 +70,11 @@ impl Textspot {
         };
         let num = |k: &str| json(k).and_then(|v| v.as_f64());
         let dec = json("vocr.decode").unwrap_or_default();
-        let d = |k: &str, def: f64| dec.get(k).and_then(|v| v.as_f64()).unwrap_or(def);
+        let d = |k: &str, def: f64| {
+            dec.get(k)
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(def)
+        };
         let stride = num("vocr.stride").ok_or_else(|| anyhow!("no vocr.stride"))? as usize;
         let tags = num("vocr.tags").unwrap_or(4.0) as usize;
         drop(meta);
@@ -96,6 +100,7 @@ impl Textspot {
             (_, Some(n)) => (n / long).min(1.0),
             _ => 1.0,
         };
+        #[allow(clippy::float_cmp, reason = "exactly 1.0 when nothing scales")]
         let (iw, ih) = if f == 1.0 {
             (w, h)
         } else {
@@ -135,7 +140,7 @@ impl Textspot {
                 let y0 = (b.y0 / fy).max(0.0);
                 let x1 = (b.x1 / fx).min(w as f64);
                 let y1 = (b.y1 / fy).min(h as f64);
-                (x1 > x0 && y1 > y0).then_some([x0, y0, x1, y1, b.vertical as u8 as f64])
+                (x1 > x0 && y1 > y0).then_some([x0, y0, x1, y1, f64::from(u8::from(b.vertical))])
             })
             .collect::<Vec<_>>()
             .into_iter()
@@ -153,9 +158,26 @@ impl Textspot {
 
     /// `tsdesk.decode`: boxes in network-input px, by confidence.
     fn decode(&self, maps: &[f32], hm_all: usize, wm_all: usize, w: usize, h: usize) -> Vec<DBox> {
+        #[derive(Clone, Default)]
+        struct Comp {
+            cnt: f64,
+            k: f64,
+            o: f64,
+            top: usize,
+            left: usize,
+            bottom: usize,
+            right: usize,
+            near: f64,
+            far: f64,
+            n1: f64,
+            n2: f64,
+            start: f64,
+            end: f64,
+            tags: Vec<f64>,
+        }
         let s = self.stride;
         let (hm, wm) = (h.div_ceil(s).min(hm_all), w.div_ceil(s).min(wm_all));
-        let at = |ch: usize, r: usize, c: usize| maps[(ch * hm_all + r) * wm_all + c] as f64;
+        let at = |ch: usize, r: usize, c: usize| f64::from(maps[(ch * hm_all + r) * wm_all + c]);
         // 4-connected components of K > 0, labelled in raster order of first cell.
         let mut lab = vec![0usize; hm * wm];
         let mut n = 1;
@@ -192,23 +214,6 @@ impl Textspot {
         }
         if n <= 1 {
             return Vec::new();
-        }
-        #[derive(Clone, Default)]
-        struct Comp {
-            cnt: f64,
-            k: f64,
-            o: f64,
-            top: usize,
-            left: usize,
-            bottom: usize,
-            right: usize,
-            near: f64,
-            far: f64,
-            n1: f64,
-            n2: f64,
-            start: f64,
-            end: f64,
-            tags: Vec<f64>,
         }
         let mut comps = vec![
             Comp {
@@ -267,8 +272,8 @@ impl Textspot {
                     p.n2 += 1.0;
                     p.end += ca + at(5, r, c);
                 }
-                for t in 0..self.tags {
-                    p.tags[t] += at(6 + t, r, c);
+                for (t, tag) in p.tags.iter_mut().enumerate().take(self.tags) {
+                    *tag += at(6 + t, r, c);
                 }
             }
         }
@@ -349,10 +354,9 @@ struct DBox {
 fn axis(n: usize, m: usize) -> Vec<Vec<(usize, i64)>> {
     let (n, m) = (n as i64, m as i64);
     (0..m)
-        .map(|i| {
-            if m == n {
-                vec![(i as usize, Q14)]
-            } else if m < n {
+        .map(|i| match m.cmp(&n) {
+            std::cmp::Ordering::Equal => vec![(i as usize, Q14)],
+            std::cmp::Ordering::Less => {
                 let k_max = n / m + 2;
                 let (lo, hi) = (i * n, i * n + n);
                 let (mut j, mut k, mut cum, mut prev) = (lo / m, 0, 0, 0);
@@ -367,7 +371,8 @@ fn axis(n: usize, m: usize) -> Vec<Vec<(usize, i64)>> {
                     k += 1;
                 }
                 v
-            } else {
+            }
+            std::cmp::Ordering::Greater => {
                 let num = (2 * i + 1) * n - m;
                 if num <= 0 {
                     return vec![(0, Q14)];
@@ -394,7 +399,7 @@ fn resize(g: &[u8], w: usize, h: usize, dw: usize, dh: usize) -> Vec<u8> {
     for y in 0..h {
         let row = &g[y * w..][..w];
         for (x, taps) in ax.iter().enumerate() {
-            tmp[y * dw + x] = taps.iter().map(|&(i, wt)| row[i] as i64 * wt).sum();
+            tmp[y * dw + x] = taps.iter().map(|&(i, wt)| i64::from(row[i]) * wt).sum();
         }
     }
     let mut out = vec![0u8; dw * dh];
@@ -607,7 +612,12 @@ fn refine(g: &[u8], w: usize, h: usize, boxes: &mut [TsBox]) {
 
 /// `refine_box`; None keeps the box as it is.
 fn refine_box(g: &[u8], gw: usize, gh: usize, b: &TsBox, lim: [i64; 4]) -> Option<TsBox> {
-    use opt::*;
+    use opt::{
+        ALONG_CORE_PCT, ALONG_MIN, BAND_MIN, BAND_PCT, BAR_PCT, BEYOND_PCT, BUSY_PCT, CORE_PCT,
+        END_PCT, FLOOR, GAP_MIN, GAP_PCT, GAP_START_PCT, K_PCT, LOW_RUN_PCT, MARGIN_GAP_PCT,
+        MARGIN_MIN, MARGIN_PCT, MIN_H, MIN_W, NOISE_ADD, RISE_PCT, ROW_GAP, SHRINK_A_PCT,
+        SHRINK_L_PCT, START_PCT, VALLEY_PCT,
+    };
     let (fw, fh) = (gw as i64, gh as i64);
     let ix0 = (b.x0.floor() as i64).clamp(0, fw);
     let iy0 = (b.y0.floor() as i64).clamp(0, fh);
@@ -624,7 +634,7 @@ fn refine_box(g: &[u8], gw: usize, gh: usize, b: &TsBox, lim: [i64; 4]) -> Optio
     let (wy0, wy1) = ((iy0 - a).max(0), (iy1 + a).min(fh));
     let (mh, mw) = (wy1 - wy0, wx1 - wx0);
     let (bx0, by0) = (ix0 - wx0, iy0 - wy0);
-    let px = |x: i64, y: i64| g[(y.clamp(0, fh - 1) * fw + x.clamp(0, fw - 1)) as usize] as i64;
+    let px = |x: i64, y: i64| i64::from(g[(y.clamp(0, fh - 1) * fw + x.clamp(0, fw - 1)) as usize]);
     let win = |x: i64, y: i64| px(wx0 + x, wy0 + y);
     // Background: the lower median of the window's border ring.
     let mut ring = Vec::with_capacity((2 * (mw + mh)) as usize);
@@ -708,9 +718,9 @@ fn refine_box(g: &[u8], gw: usize, gh: usize, b: &TsBox, lim: [i64; 4]) -> Optio
         let q = r100(h, CORE_PCT).min((h - 1) / 2);
         let (k0, k1) = (by0 + q, by0 + h - q);
         let ink: Vec<i64> = (k0..k1).filter(|&y| rc[y as usize] > 0).collect();
-        if ink.is_empty() {
+        let (Some(&first), Some(&last)) = (ink.first(), ink.last()) else {
             return None;
-        }
+        };
         let med = lower_median(ink.iter().map(|&y| rc[y as usize]).collect());
         let low = if VALLEY_PCT <= 0 {
             0
@@ -722,7 +732,7 @@ fn refine_box(g: &[u8], gw: usize, gh: usize, b: &TsBox, lim: [i64; 4]) -> Optio
         let beyond = 2.max(r100(h, BEYOND_PCT));
         let (top, more) = walk_rows(
             &rc,
-            ink[0],
+            first,
             -1,
             ROW_GAP,
             low,
@@ -736,7 +746,6 @@ fn refine_box(g: &[u8], gw: usize, gh: usize, b: &TsBox, lim: [i64; 4]) -> Optio
         } else {
             Some(top)
         };
-        let last = *ink.last().unwrap();
         let (bot, more) = walk_rows(
             &rc,
             last,
@@ -764,7 +773,7 @@ fn refine_box(g: &[u8], gw: usize, gh: usize, b: &TsBox, lim: [i64; 4]) -> Optio
         .map(|x| (rt..rb).filter(|&y| m[idx(x, y)]).count() as i64)
         .collect();
     let bar = 1.max(r100(hh, BAR_PCT));
-    let mut barrier: Vec<bool> = cstop.clone();
+    let mut barrier: Vec<bool> = cstop;
     if BAR_PCT > 0 && rt - bar >= 0 && rb + bar <= mh {
         for x in 0..mw {
             let all = (rt - bar..rb + bar).all(|y| {
@@ -779,19 +788,19 @@ fn refine_box(g: &[u8], gw: usize, gh: usize, b: &TsBox, lim: [i64; 4]) -> Optio
     let c = r100(hh, ALONG_CORE_PCT).min((w - 1) / 2);
     let (k0, k1) = (bx0 + c, bx0 + w - c);
     let ink: Vec<i64> = (k0..k1).filter(|&x| cc[x as usize] > 0).collect();
-    if ink.is_empty() {
+    let (Some(&first), Some(&last)) = (ink.first(), ink.last()) else {
         return None;
-    }
+    };
     let gap = GAP_MIN.max(r100(hh, GAP_PCT));
     let s_l = r100(hh, SHRINK_L_PCT);
     let gs = (GAP_START_PCT > 0).then(|| GAP_MIN.max(r100(hh, GAP_START_PCT)));
-    let (left, more) = walk(&cc, ink[0], -1, gap, Some(&barrier), gs, bx0);
+    let (left, more) = walk(&cc, first, -1, gap, Some(&barrier), gs, bx0);
     let left = if (more && lim_l) || left - bx0 > s_l {
         None
     } else {
         Some(left)
     };
-    let (right, more) = walk(&cc, *ink.last().unwrap(), 1, gap, Some(&barrier), None, 0);
+    let (right, more) = walk(&cc, last, 1, gap, Some(&barrier), None, 0);
     let right = if (more && lim_r) || (bx0 + w - 1) - right > s_l {
         None
     } else {

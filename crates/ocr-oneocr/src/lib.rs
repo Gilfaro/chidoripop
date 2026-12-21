@@ -1,4 +1,4 @@
-//! OneOCR (Windows Snipping Tool OCR) via `oneocr.dll`, loaded at runtime.
+//! `OneOCR` (Windows Snipping Tool OCR) via `oneocr.dll`, loaded at runtime.
 //!
 //! Files: `oneocr.dll`, `oneocr.onemodel`, `onnxruntime.dll` in
 //! `~/.config/oneocr` (same location as owocr). The DLL pulls in its own
@@ -87,14 +87,13 @@ pub fn default_dir() -> PathBuf {
 fn check(code: i64, what: &str) -> Result<()> {
     if code != 0 {
         bail!("OneOCR {what} failed (code {code})")
-    } else {
-        Ok(())
     }
+    Ok(())
 }
 
 impl OneOcr {
     pub fn new(dir: Option<&Path>) -> Result<Self> {
-        let dir = dir.map(Path::to_path_buf).unwrap_or_else(default_dir);
+        let dir = dir.map_or_else(default_dir, Path::to_path_buf);
         for f in ["oneocr.dll", "oneocr.onemodel", "onnxruntime.dll"] {
             if !dir.join(f).exists() {
                 bail!(
@@ -138,17 +137,17 @@ impl OneOcr {
             };
 
             let mut init: H = 0;
-            check(create_init(&mut init), "CreateOcrInitOptions")?;
+            check(create_init(&raw mut init), "CreateOcrInitOptions")?;
             check(set_delay(init, 0), "OcrInitOptionsSetUseModelDelayLoad")?;
             let model = CString::new(dir.join("oneocr.onemodel").to_string_lossy().as_bytes())?;
             let key = CString::new(MODEL_KEY)?;
             let mut pipeline: H = 0;
             check(
-                create_pipeline(model.as_ptr(), key.as_ptr(), init, &mut pipeline),
+                create_pipeline(model.as_ptr(), key.as_ptr(), init, &raw mut pipeline),
                 "CreateOcrPipeline",
             )?;
             let mut process: H = 0;
-            check(create_process(&mut process), "CreateOcrProcessOptions")?;
+            check(create_process(&raw mut process), "CreateOcrProcessOptions")?;
             check(set_max_lines(process, 1000), "SetMaxRecognitionLineCount")?;
             Ok(Self {
                 api,
@@ -162,7 +161,7 @@ impl OneOcr {
 
     unsafe fn text(f: &Symbol<FContent>, h: H) -> Option<String> {
         let mut p: *const c_char = std::ptr::null();
-        if unsafe { f(h, &mut p) } != 0 || p.is_null() {
+        if unsafe { f(h, &raw mut p) } != 0 || p.is_null() {
             return None;
         }
         Some(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
@@ -170,7 +169,7 @@ impl OneOcr {
 
     unsafe fn quad(f: &Symbol<FBox>, h: H) -> Option<Quad> {
         let mut p: *const BBox = std::ptr::null();
-        if unsafe { f(h, &mut p) } != 0 || p.is_null() {
+        if unsafe { f(h, &raw mut p) } != 0 || p.is_null() {
             return None;
         }
         let b = unsafe { *p };
@@ -209,7 +208,14 @@ impl OcrEngine for OneOcr {
             data: work.data.as_ptr(),
         };
         let mut result: H = 0;
-        let code = unsafe { (api.run)(self.pipeline, &image, self.process, &mut result) };
+        let code = unsafe {
+            (api.run)(
+                self.pipeline,
+                &raw const image,
+                self.process,
+                &raw mut result,
+            )
+        };
         if code != 0 {
             return Err(anyhow!("OneOCR RunOcrPipeline failed (code {code})"));
         }
@@ -220,10 +226,10 @@ impl OcrEngine for OneOcr {
         };
         unsafe {
             let mut n = 0i64;
-            if (api.line_count)(result, &mut n) == 0 {
+            if (api.line_count)(result, &raw mut n) == 0 {
                 for i in 0..n {
                     let mut lh: H = 0;
-                    if (api.line)(result, i, &mut lh) != 0 {
+                    if (api.line)(result, i, &raw mut lh) != 0 {
                         continue;
                     }
                     let Some(text) = Self::text(&api.line_content, lh) else {
@@ -235,10 +241,10 @@ impl OcrEngine for OneOcr {
                     let mut line = Line::new(text, quad);
                     let mut wn = 0i64;
                     let mut conf_sum = 0.0f32;
-                    if (api.word_count)(lh, &mut wn) == 0 {
+                    if (api.word_count)(lh, &raw mut wn) == 0 {
                         for w in 0..wn {
                             let mut wh: H = 0;
-                            if (api.word)(lh, w, &mut wh) != 0 {
+                            if (api.word)(lh, w, &raw mut wh) != 0 {
                                 continue;
                             }
                             let (Some(t), Some(q)) = (
@@ -248,7 +254,7 @@ impl OcrEngine for OneOcr {
                                 continue;
                             };
                             let mut c = 0.0f32;
-                            if (api.word_conf)(wh, &mut c) == 0 {
+                            if (api.word_conf)(wh, &raw mut c) == 0 {
                                 conf_sum += c;
                             }
                             line.glyphs.push(Glyph {
@@ -271,6 +277,7 @@ impl OcrEngine for OneOcr {
             }
             (api.release_result)(result);
         }
+        #[allow(clippy::float_cmp, reason = "exactly 1.0 when nothing scales")]
         if scale != 1.0 {
             out.scale(scale, scale);
         }
@@ -284,8 +291,7 @@ fn pad_to(img: &BgraImage, min_w: u32, min_h: u32) -> BgraImage {
     let fill: [u8; 4] = img
         .data
         .get(0..4)
-        .map(|p| [p[0], p[1], p[2], 255])
-        .unwrap_or([255; 4]);
+        .map_or([255; 4], |p| [p[0], p[1], p[2], 255]);
     let mut data = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
         for x in 0..w {

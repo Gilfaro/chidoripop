@@ -1,4 +1,4 @@
-//! DB (Differentiable Binarization) post-processing without OpenCV:
+//! DB (Differentiable Binarization) post-processing without `OpenCV`:
 //! threshold → outer contours → min-area box → mean-score filter →
 //! unclip (grow by area·ratio/perimeter) → box in prob-map pixels.
 
@@ -15,13 +15,13 @@ pub fn boxes(
     box_thresh: f32,
     unclip_ratio: f32,
 ) -> Vec<[[f32; 2]; 4]> {
-    let bitmap = GrayImage::from_fn(w as u32, h as u32, |x, y| {
-        image::Luma([if map[y as usize * w + x as usize] > thresh {
-            255
-        } else {
-            0
-        }])
-    });
+    let raw: Vec<u8> = map[..w * h]
+        .iter()
+        .map(|&v| if v > thresh { 255 } else { 0 })
+        .collect();
+    let Some(bitmap) = GrayImage::from_raw(w as u32, h as u32, raw) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for contour in find_contours::<i32>(&bitmap) {
         if contour.border_type != BorderType::Outer || contour.points.len() < 4 {
@@ -122,25 +122,23 @@ fn score(map: &[f32], w: usize, h: usize, r: &[[f32; 2]; 4]) -> f32 {
     if n == 0 { 0.0 } else { sum / n as f32 }
 }
 
-/// Orders corners top-left, top-right, bottom-right, bottom-left.
-fn order(r: [[f32; 2]; 4]) -> [[f32; 2]; 4] {
-    let by = |f: &dyn Fn(&[f32; 2]) -> f32, min: bool| {
-        let mut best = r[0];
-        for p in &r[1..] {
-            if (min && f(p) < f(&best)) || (!min && f(p) > f(&best)) {
-                best = *p;
-            }
-        }
-        best
-    };
-    let sum = |p: &[f32; 2]| p[0] + p[1];
-    let diff = |p: &[f32; 2]| p[1] - p[0];
-    [
-        by(&sum, true),
-        by(&diff, true),
-        by(&sum, false),
-        by(&diff, false),
-    ]
+/// Orders cyclic rectangle corners clockwise in screen coords starting from
+/// top-left (minimal `x + y`), preserving all 4 distinct corners even at 45° tilt.
+fn order(mut r: [[f32; 2]; 4]) -> [[f32; 2]; 4] {
+    let mut signed = 0.0f32;
+    for i in 0..4 {
+        let a = r[i];
+        let b = r[(i + 1) % 4];
+        signed += a[0] * b[1] - b[0] * a[1];
+    }
+    if signed < 0.0 {
+        r.reverse();
+    }
+    let tl = (0..4)
+        .min_by(|&a, &b| (r[a][0] + r[a][1]).total_cmp(&(r[b][0] + r[b][1])))
+        .unwrap_or(0);
+    r.rotate_left(tl);
+    r
 }
 
 #[cfg(test)]
@@ -159,7 +157,7 @@ mod tests {
         let b = boxes(&map, w, h, 0.15, 0.25, 1.4);
         assert_eq!(b.len(), 1);
         let xs: Vec<f32> = b[0].iter().map(|p| p[0]).collect();
-        assert!(xs.iter().cloned().fold(f32::MAX, f32::min) < 8.0);
-        assert!(xs.iter().cloned().fold(f32::MIN, f32::max) > 49.0);
+        assert!(xs.iter().copied().fold(f32::MAX, f32::min) < 8.0);
+        assert!(xs.iter().copied().fold(f32::MIN, f32::max) > 49.0);
     }
 }

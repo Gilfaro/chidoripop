@@ -13,10 +13,12 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/Gilfaro/chidoripop"
+keywords = ["ocr", "japanese", "anki", "windows"]
+categories = ["text-processing", "multimedia::images"]
 
 [workspace.dependencies]
 chidoripop-core = { path = "crates/core" }
@@ -40,8 +42,42 @@ fast_image_resize = "6"
 windows = "0.62"
 dirs = "7"
 # The Hachidori relay, hosted when [relay] is enabled (library only, no CLI).
-hachidori-relay = { git = "https://github.com/Gilfaro/hachidori-relay", rev = "4d765031847f3f2314ae4d9b3c42922a1f99e857", default-features = false }
+hachidori-relay = { git = "https://github.com/Gilfaro/hachidori-relay", rev = "a65d1b32d1da78da7b77d3903be5d9cace9b9f1c", default-features = false }
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+perf = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+# Transitive duplicates are outside this crate's control.
+multiple_crate_versions = "allow"
+module_name_repetitions = "allow"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+todo = "warn"
+large_futures = "warn"
+needless_pass_by_ref_mut = "warn"
+redundant_clone = "warn"
+significant_drop_tightening = "warn"
+# Pixel and geometry math casts between f32, usize, u32 and i32 everywhere;
+# the values are image sizes and coordinates, far inside every range.
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+# An application, not a published library.
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Image kernels read best with x, y, w, h and friends.
+many_single_char_names = "allow"
+similar_names = "allow"
+too_many_lines = "allow"
 
 [profile.release]
 opt-level = 3

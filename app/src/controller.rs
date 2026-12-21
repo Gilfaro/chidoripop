@@ -9,7 +9,7 @@ use chidoripop_capture::{
     Change, ChangeDetector, ChangeParams, DirtyWatcher, Pixels, ScreenRect, gdi,
 };
 use chidoripop_core::text::is_japanese_text;
-use chidoripop_core::{BgraImage, OcrEngine, OcrResult};
+use chidoripop_core::{BgraImage, OcrEngine, OcrResult, Rect};
 use chidoripop_ipc::ToOverlay;
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -44,6 +44,24 @@ struct Frame {
     source: String,
 }
 
+#[derive(Default, Clone, Copy)]
+struct Episode {
+    /// Polls in this episode that reported `changed`.
+    polls: u32,
+    /// Peak watched edge changes in a single poll.
+    peak: usize,
+    /// Threshold corresponding to `peak`.
+    needed: usize,
+    /// Whether the peak poll was dominated by background motion.
+    jumped: bool,
+    /// Whether a high-confidence static/text-loss signal fired.
+    had_strong: bool,
+    /// True only if every trigger in this episode came solely from
+    /// out-of-zone `new_static` (eligible for the Stage-2 detector gate).
+    out_of_zone_only: bool,
+}
+
+#[allow(clippy::struct_excessive_bools, reason = "independent state flags")]
 pub struct Controller<S: Sink> {
     cfg: Config,
     sink: S,
@@ -75,12 +93,21 @@ pub struct Controller<S: Sink> {
     text_streak: u8,
     /// The next poll is the first after an OCR (its interval spans it).
     after_ocr: bool,
-    /// The pending change so far: polls that changed, the most watched edge
-    /// changes in one, the threshold then, and whether that poll was
-    /// mostly background (far more edge changes outside the text).
-    episode: (u32, usize, usize, bool),
+    /// Accumulated stats for the currently pending change episode.
+    episode: Episode,
     /// Consecutive polls in which nothing at all changed in the area.
     still: u8,
+    /// Consecutive polls in a busy scene where the text zone stayed quiet.
+    zone_still: u8,
+    /// A new static structure just landed (`age == 1`) in a busy scene: poll
+    /// faster once to confirm it quickly.
+    warming: bool,
+    /// True when the last poll used DXGI on a still scene: safe to poll at
+    /// low latency (`STILL_DXGI_POLL_MS`) for near-zero CPU.
+    dxgi_still: bool,
+    /// Consecutive single-poll (instant-cut) episodes seen recently: enables
+    /// faster 1-poll settle on instant-text VNs and subtitle cuts.
+    instant_streak: u8,
 }
 
 const KEEP_FRAMES: usize = 6;
@@ -113,23 +140,30 @@ impl<S: Sink> Controller<S> {
             stale: false,
             text_streak: 0,
             after_ocr: false,
-            episode: (0, 0, 0, false),
+            episode: Episode::default(),
             still: 0,
+            zone_still: 0,
+            warming: false,
+            dxgi_still: false,
+            instant_streak: 0,
             dirty: None,
             hint: None,
         }
     }
 
-    pub fn run(mut self, rx: Receiver<Cmd>) {
+    pub fn run(mut self, rx: &Receiver<Cmd>) {
         if self.cfg.general.preload_engine {
             let _ = self.engine();
         }
         loop {
             let tick = if self.cfg.auto.enabled {
-                // Faster while a change is pending: the end of the typing and
-                // the settle time are then noticed ~100 ms late, not ~250.
-                let ms = if self.pending.is_some() {
+                // Faster while a change is pending, a static candidate is
+                // warming up, or DXGI is watching a still scene (clean DXGI
+                // polls cost ~0.1 ms, cutting click-to-OCR latency ~3x).
+                let ms = if self.pending.is_some() || self.warming {
                     self.cfg.auto.poll_ms.min(PENDING_POLL_MS)
+                } else if self.dxgi_still {
+                    self.cfg.auto.poll_ms.min(STILL_DXGI_POLL_MS)
                 } else {
                     self.cfg.auto.poll_ms
                 };
@@ -161,12 +195,21 @@ impl<S: Sink> Controller<S> {
                     self.cfg.auto.enabled = on;
                     self.detector.reset();
                     self.pending = None;
+                    self.warming = false;
+                    self.zone_still = 0;
+                    self.dxgi_still = false;
+                    self.instant_streak = 0;
                     self.sink
                         .status(format!("auto-recapture {}", if on { "on" } else { "off" }));
                 }
                 Some(Cmd::SetTarget(t)) => {
                     self.cfg.target = t;
                     self.detector.reset();
+                    self.pending = None;
+                    self.warming = false;
+                    self.zone_still = 0;
+                    self.dxgi_still = false;
+                    self.instant_streak = 0;
                     self.last = None;
                     self.capture_now();
                 }
@@ -221,11 +264,11 @@ impl<S: Sink> Controller<S> {
                     if matches!(
                         want,
                         EngineKind::PpOcr | EngineKind::Meiki | EngineKind::Vocr
-                    ) && self.cfg.ppocr.directml
+                    ) && self.cfg.ppocr.webgpu
                     {
-                        // DirectML compiles shaders per input shape on first use
-                        // (~1–2 s): do it now, on the target's real frame when
-                        // there is one, rather than on the first hotkey.
+                        // WebGPU compiles WGSL shaders per input shape on first use:
+                        // do it now, on the target's real frame when there is one,
+                        // rather than on the first hotkey.
                         let t = Instant::now();
                         let frame = target::resolve(&self.cfg.target)
                             .and_then(|r| target::capture(&r, self.cfg.capture.method, false).ok())
@@ -233,7 +276,7 @@ impl<S: Sink> Controller<S> {
                         if let Some(img) = frame {
                             let _ = engines::run(e.as_mut(), &img, &self.cfg);
                         }
-                        tracing::info!("DirectML warm-up in {} ms", t.elapsed().as_millis());
+                        tracing::info!("WebGPU warm-up in {} ms", t.elapsed().as_millis());
                     }
                     self.engine = Some(e);
                     self.engine_kind = Some(want);
@@ -254,6 +297,8 @@ impl<S: Sink> Controller<S> {
         if target::resolve(&self.cfg.target).is_some() {
             self.detector.reset();
             self.pending = None;
+            self.warming = false;
+            self.zone_still = 0;
             self.capture_now();
         }
     }
@@ -299,8 +344,7 @@ impl<S: Sink> Controller<S> {
         let lines = self
             .last
             .as_ref()
-            .map(|(area, res, id)| reading_rects(*area, res, self.frame_size(*id)))
-            .unwrap_or_default();
+            .map_or_default(|(area, res, id)| reading_rects(*area, res, self.frame_size(*id)));
         let visible =
             chidoripop_capture::window::is_shown(h) && covered_share(h, &lines) < HIDE_COVERED;
         if visible != self.target_visible {
@@ -350,64 +394,112 @@ impl<S: Sink> Controller<S> {
         };
         let now = Instant::now();
         tracing::trace!("poll ({how}) in {} µs: {change:?}", t.elapsed().as_micros());
+        let using_dxgi = matches!(how, "clean" | "dirty" | "gpu-luma" | "full");
+        self.warming = change.warming;
+        self.dxgi_still = using_dxgi && !change.busy && !change.warming;
         // The poll after an OCR spans its ~0.5 s: a moving background moved
         // that much further and the edges around the text jump a little. Only
-        // a whole new line counts then, or every OCR would start the next.
-        // Over a background that shows through, "a whole line" scales with
-        // what is learned to show through.
+        // a whole new line (or confirmed static/text-loss signal) counts then,
+        // or every OCR would start the next.
         let big = (self.detector.params.min_cells * 12).max(change.zone_min * 4);
         // The background jumped: far more changed outside the text than at
         // it. A line appearing as the scene stops changes little outside.
         let jump = change.busy && change.outside_edges >= change.zone * 4;
-        if std::mem::take(&mut self.after_ocr) && jump && change.zone < big {
+        let strong = change.text_lost > 0 || change.new_static > 0;
+        if std::mem::take(&mut self.after_ocr) && jump && !strong && change.zone < big {
             change.changed = false;
             change.text = false;
         }
+        // Subtitle/dialogue disappeared cleanly into empty moving video: clear
+        // the stale overlay and skip running OCR on an empty background.
+        if change.empty_disappear && self.shown {
+            tracing::debug!("text disappeared into empty moving scene: clearing without OCR");
+            self.clear();
+            self.pending = None;
+            self.still = 0;
+            self.zone_still = 0;
+            self.warming = false;
+            self.text_streak = 0;
+            self.detector.clear_protected();
+            return;
+        }
         // The shown line is being replaced: drop its boxes now rather than
-        // leave them over the new text until the OCR is done. Two polls in a
-        // row: a new line keeps changing as it types, while noise spikes for
-        // one poll (the first after an OCR spans its ~0.5 s, so a moving
-        // background moved further than usual).
+        // leave them over the new text until the OCR is done.
         self.text_streak = if change.text && change.changed {
             self.text_streak.saturating_add(1)
         } else {
             0
         };
-        if self.text_streak >= 2 && self.shown && !self.stale {
+        if (change.clear_overlay || self.text_streak >= 2) && self.shown && !self.stale {
             tracing::debug!("text under the overlay changed: clearing it");
             self.stale = true;
             self.sink.overlay(ToOverlay::Clear);
         }
         if change.changed {
             if self.pending.is_none() {
-                self.episode = (0, 0, 0, false);
+                self.episode = Episode {
+                    out_of_zone_only: change.out_of_zone_only,
+                    ..Episode::default()
+                };
+            } else {
+                self.episode.out_of_zone_only &= change.out_of_zone_only;
             }
             let first = self.pending.map_or(now, |(f, _)| f);
             self.pending = Some((first, now));
-            let e = &mut self.episode;
-            e.0 += 1;
-            if change.zone >= e.1 {
-                (e.1, e.2, e.3) = (change.zone, big, jump);
+            self.episode.polls += 1;
+            self.episode.had_strong |= strong;
+            if change.zone >= self.episode.peak {
+                self.episode.peak = change.zone;
+                self.episode.needed = big;
+                self.episode.jumped = jump;
             }
         }
         let Some((first, last)) = self.pending else {
             return;
         };
-        // Two polls with nothing changing anywhere in the area: done, no need
-        // to wait out all of `settle_ms` (which is for typing pauses).
-        self.still = if change.cells == 0 && change.outside_edges == 0 && !change.changed {
-            self.still.saturating_add(1)
+        // Two polls with nothing changing anywhere (or the text zone quiet in
+        // a moving scene): done, no need to wait out all of `settle_ms`.
+        // On instant-cut games/subtitles (no typewriter), 1 quiet poll >= 80 ms
+        // suffices; on `confirmed_static`, 3 consecutive stationary frames were
+        // already verified so settle immediately.
+        self.still =
+            if change.cells == 0 && change.outside_edges == 0 && !change.changed && !change.warming
+            {
+                self.still.saturating_add(1)
+            } else {
+                0
+            };
+        self.zone_still = if change.busy
+            && !change.changed
+            && !change.warming
+            && change.zone == 0
+            && !change.text
+        {
+            self.zone_still.saturating_add(1)
         } else {
             0
         };
-        let quiet = self.still >= 2 && now.duration_since(last) >= Duration::from_millis(150);
-        let settled =
-            quiet || now.duration_since(last) >= Duration::from_millis(self.cfg.auto.settle_ms);
+        let fast_cut = !change.busy
+            && self.instant_streak >= 2
+            && self.still >= 1
+            && now.duration_since(last) >= Duration::from_millis(80);
+        let quiet = fast_cut
+            || ((self.still >= 2 || self.zone_still >= 2)
+                && now.duration_since(last) >= Duration::from_millis(150));
+        let settled = change.confirmed_static
+            || quiet
+            || now.duration_since(last) >= Duration::from_millis(self.cfg.auto.settle_ms);
         let overdue = now.duration_since(first) >= Duration::from_millis(self.cfg.auto.max_wait_ms);
         if !settled && !overdue {
             return;
         }
         self.pending = None;
+        self.zone_still = 0;
+        if self.episode.polls <= 1 {
+            self.instant_streak = self.instant_streak.saturating_add(1).min(8);
+        } else {
+            self.instant_streak = 0;
+        }
         if overdue && !settled {
             tracing::debug!(
                 "changes did not settle in {} ms; OCR anyway",
@@ -418,6 +510,13 @@ impl<S: Sink> Controller<S> {
                 "settled after {} ms of changes",
                 last.duration_since(first).as_millis()
             );
+        }
+        // Transient change (eye blink, passing petal, flash) returned to the
+        // exact last OCR'd frame before settling: skip OCR completely.
+        if self.shown && !self.stale && !self.detector.differs_from_ocr() {
+            tracing::debug!("frame returned to last OCR'd state: no OCR");
+            self.detector.end_episode();
+            return;
         }
         // A few cells blinked once (a sparkle, an icon): learn them as noise
         // without paying for an OCR that would only find the same text.
@@ -430,13 +529,44 @@ impl<S: Sink> Controller<S> {
         // changing outside the text, then quiet: the background jumped (a
         // hitch, a frame drop). Text keeps typing for several polls, or
         // appears at once mostly at the text.
-        let (polls, peak, needed, jumped) = self.episode;
-        if self.shown && jumped && polls == 1 && peak < needed {
-            tracing::debug!("one-poll blip in a moving scene ({peak} < {needed}): no OCR");
+        let ep = self.episode;
+        if self.shown && ep.jumped && !ep.had_strong && ep.polls == 1 && ep.peak < ep.needed {
+            tracing::debug!(
+                "one-poll blip in a moving scene ({} < {}): no OCR",
+                ep.peak,
+                ep.needed
+            );
             self.detector.end_episode();
             return;
         }
         let Some(img) = self.grab(&r) else { return };
+        // Stage-2 detector gate: for out-of-zone static candidates in a busy
+        // scene (game HUDs, paused video frames, camera cuts), run only the
+        // cheap text detector first and veto before paying for recognition/LM.
+        if ep.out_of_zone_only
+            && let Some([rx, ry, rw, rh]) = self.detector.episode_roi(img.width, img.height)
+            && let Some(engine) = self.engine()
+        {
+            let gate_t = Instant::now();
+            match engine.has_text_in_roi(&img, Rect::new(rx, ry, rw, rh)) {
+                Ok(Some(false)) => {
+                    tracing::debug!(
+                        "stage-2 detector vetoed out-of-zone ROI ({rw:.0}x{rh:.0}) in {} ms: no OCR",
+                        gate_t.elapsed().as_millis()
+                    );
+                    self.detector.episode_useless();
+                    return;
+                }
+                Ok(Some(true)) => {
+                    tracing::debug!(
+                        "stage-2 detector confirmed text in ROI ({rw:.0}x{rh:.0}) in {} ms",
+                        gate_t.elapsed().as_millis()
+                    );
+                }
+                Ok(None) => {}
+                Err(e) => tracing::debug!("stage-2 gate skipped: {e:#}"),
+            }
+        }
         // Diagnostics: CHIDORIPOP_DUMP=<dir> saves the frames OCR'd on the timer.
         if overdue
             && !settled
@@ -468,7 +598,7 @@ impl<S: Sink> Controller<S> {
     /// - on screen, with dirty rectangles: read only the dirty parts (or
     ///   nothing at all when nothing in the area changed);
     /// - on screen without them: one scaled-down screen copy;
-    /// - covered/background window: PrintWindow, reduced by the detector.
+    /// - covered/background window: `PrintWindow`, reduced by the detector.
     fn observe(&mut self, r: &Resolved) -> Option<(Change, &'static str)> {
         let (aw, ah) = (r.area.w as u32, r.area.h as u32);
         if target::on_screen(r) {
@@ -489,8 +619,16 @@ impl<S: Sink> Controller<S> {
                 });
             }
             if let Some(rects) = rects {
+                let (step, sw, sh) = ChangeDetector::sample_layout_for(aw, ah);
                 if !self.detector.has_exact_grid(aw, ah) {
                     let det = &mut self.detector;
+                    if let Some(Ok(w)) = &mut self.dirty
+                        && let Some(c) = w.with_luma(r.area, step, sw, sh, |luma, pitch| {
+                            det.update_luma(aw, ah, step, sw, sh, luma, pitch)
+                        })
+                    {
+                        return Some((c, "gpu-luma"));
+                    }
                     let viewed = match &mut self.dirty {
                         Some(Ok(w)) => w.with_pixels(&[r.area], |v| det.update_pixels(&v[0])),
                         _ => None,
@@ -503,6 +641,24 @@ impl<S: Sink> Controller<S> {
                 }
                 if rects.is_empty() {
                     return Some((self.detector.update_unchanged(), "clean"));
+                }
+                // Large / full-screen dirty update (video playback, moving 3D
+                // game, full-screen fade): GPU point-sampled R8 luma transfers
+                // ~130 KB instead of 8.3 MB and skips CPU BGRA→luma conversion.
+                let total_area = u64::from(aw) * u64::from(ah);
+                let dirty_area: u64 = rects
+                    .iter()
+                    .map(|q| u64::from(q.w.max(0) as u32) * u64::from(q.h.max(0) as u32))
+                    .sum();
+                if rects.len() > 8 || dirty_area.saturating_mul(4) >= total_area {
+                    let det = &mut self.detector;
+                    if let Some(Ok(w)) = &mut self.dirty
+                        && let Some(c) = w.with_luma(r.area, step, sw, sh, |luma, pitch| {
+                            det.update_luma(aw, ah, step, sw, sh, luma, pitch)
+                        })
+                    {
+                        return Some((c, "gpu-luma"));
+                    }
                 }
                 // Many small rects: one bounding box is cheaper than many copies.
                 let rel: Vec<[i32; 4]> = if rects.len() > 8 {
@@ -648,6 +804,13 @@ impl<S: Sink> Controller<S> {
                 !occ.iter()
                     .any(|o| chidoripop_capture::window::overlaps(*o, s))
             });
+        }
+        // Snapshot the OCR'd frame as reference (for manual captures, also
+        // initialize/sync the grid so the next auto-poll does not re-OCR it).
+        if force {
+            self.detector.sync_ocr(&img);
+        } else {
+            self.detector.commit_ocr();
         }
         // Changes under the text must always count; not under game UI
         // (SAVE/LOAD buttons, icons), whose fades must be learnable as noise.
@@ -834,8 +997,11 @@ fn chrono_stamp() -> String {
     )
 }
 
-/// Poll interval while a change is pending.
-const PENDING_POLL_MS: u64 = 100;
+/// Poll interval while a change is pending or warming up.
+const PENDING_POLL_MS: u64 = 80;
+
+/// Poll interval while DXGI watches a still scene (near-zero CPU per poll).
+const STILL_DXGI_POLL_MS: u64 = 80;
 
 /// Share of the shown lines' area at which the overlay hides as covered.
 const HIDE_COVERED: f32 = 0.2;
@@ -880,7 +1046,7 @@ fn covered_share(target: isize, lines: &[ScreenRect]) -> f32 {
     if occ.is_empty() {
         return 0.0;
     }
-    let area = |r: &ScreenRect| r.w.max(0) as i64 * r.h.max(0) as i64;
+    let area = |r: &ScreenRect| i64::from(r.w.max(0)) * i64::from(r.h.max(0));
     let total: i64 = lines.iter().map(area).sum();
     // Lines don't overlap each other; occluders may (counted twice: harmless).
     let hidden: i64 = lines

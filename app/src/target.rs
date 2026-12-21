@@ -93,10 +93,7 @@ pub fn resolve(target: &Target) -> Option<Resolved> {
 }
 
 fn stem(exe: &str) -> String {
-    exe.rsplit_once('.')
-        .map(|(s, _)| s)
-        .unwrap_or(exe)
-        .to_string()
+    exe.rsplit_once('.').map_or(exe, |(s, _)| s).to_string()
 }
 
 fn is_foreground(w: &WindowInfo) -> bool {
@@ -139,7 +136,7 @@ pub fn capture(r: &Resolved, method: CaptureMethod, cheap: bool) -> Result<BgraI
     }
 }
 
-/// On-screen copy when the window is in front (cheapest); PrintWindow otherwise.
+/// On-screen copy when the window is in front (cheapest); `PrintWindow` otherwise.
 fn gdi_window(r: &Resolved, w: &WindowInfo) -> Result<BgraImage> {
     if is_foreground(w) {
         return gdi::capture_screen(r.area);

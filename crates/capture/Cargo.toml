@@ -3,6 +3,10 @@ name = "chidoripop-capture"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Single-frame Windows screen capture and change detection for chidoripop"
 
 [dependencies]
 chidoripop-core.workspace = true
@@ -22,6 +26,7 @@ features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D_Fxc",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Storage_Xps",
@@ -32,3 +37,6 @@ features = [
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+[lints]
+workspace = true

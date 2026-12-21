@@ -1,7 +1,7 @@
-//! WebView2 overlay host (wry): a transparent, topmost, click-through,
+//! `WebView2` overlay host (wry): a transparent, topmost, click-through,
 //! capture-excluded window holding the overlay page, plus a hidden window
 //! holding Hachidori's engine/bridge page (`chidoripop/host.html`). Both share
-//! one WebView2 profile, so the extension is loaded once for both.
+//! one `WebView2` profile, so the extension is loaded once for both.
 
 use anyhow::{Context, Result};
 use chidoripop_capture::ScreenRect;
@@ -12,7 +12,10 @@ use tao::event_loop::{EventLoopProxy, EventLoopWindowTarget};
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::{Window, WindowBuilder};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::Win32::UI::WindowsAndMessaging::{
+    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SetWindowDisplayAffinity, SetWindowPos, WDA_EXCLUDEFROMCAPTURE,
+};
 use wry::http::{Request, Response, StatusCode, header::CONTENT_TYPE};
 use wry::{WebContext, WebView, WebViewBuilder};
 
@@ -45,10 +48,8 @@ fn content_type(path: &Path) -> &'static str {
 fn serve(root: &Path, req: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     let rel = req.uri().path().trim_start_matches('/');
     let rel = if rel.is_empty() { "index.html" } else { rel };
-    let bad = Response::builder()
-        .status(StatusCode::NOT_FOUND)
-        .body(Cow::Borrowed(&b""[..]))
-        .unwrap();
+    let mut bad = Response::new(Cow::Borrowed(&b""[..]));
+    *bad.status_mut() = StatusCode::NOT_FOUND;
     if rel.split(['/', '\\']).any(|c| c == ".." || c.contains(':')) {
         return bad;
     }
@@ -58,7 +59,7 @@ fn serve(root: &Path, req: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
             .header(CONTENT_TYPE, content_type(&path))
             .header("Cache-Control", "no-store")
             .body(Cow::Owned(bytes))
-            .unwrap(),
+            .unwrap_or(bad),
         Err(_) => bad,
     }
 }
@@ -88,7 +89,7 @@ impl Overlay {
         to_page: impl Fn(String) -> T + 'static,
         to_host: impl Fn(String) -> T + 'static,
         web_dir: PathBuf,
-        extensions_dir: Option<PathBuf>,
+        extensions_dir: Option<&Path>,
         extension_id: Option<String>,
         data_dir: PathBuf,
     ) -> Result<Self> {
@@ -121,7 +122,7 @@ impl Overlay {
                 let _ = p.send_event(to_page(req.into_body()));
             })
             .with_url(PAGE_URL);
-        if let Some(dir) = &extensions_dir {
+        if let Some(dir) = extensions_dir {
             use wry::WebViewBuilderExtWindows;
             builder = builder
                 .with_browser_extensions_enabled(true)
@@ -141,7 +142,7 @@ impl Overlay {
             .with_inner_size(PhysicalSize::new(320, 240))
             .build(target)
             .context("creating the host window")?;
-        let host = match (&extensions_dir, &extension_id) {
+        let host = match (extensions_dir, &extension_id) {
             (Some(_), Some(_)) => {
                 use wry::WebViewBuilderExtWindows;
                 let p = proxy;
@@ -204,7 +205,7 @@ impl Overlay {
         let Some(h) = &self.host else { return false };
         let js = format!(
             "globalThis.popupBridge ? globalThis.popupBridge({id}, {}, {args}) : window.ipc.postMessage(JSON.stringify({{type:'bridge',id:{id},ok:false,value:'host page not loaded'}}))",
-            serde_json::to_string(name).unwrap()
+            serde_json::Value::from(name)
         );
         h.evaluate_script(&js).is_ok()
     }

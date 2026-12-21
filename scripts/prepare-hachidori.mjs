@@ -4,7 +4,7 @@
 // chidoripop/ add-on pages (engine host + bridge).
 //
 //   node scripts/prepare-hachidori.mjs                  release your browser's Hachidori runs (via the relay), else latest
-//   node scripts/prepare-hachidori.mjs --release 0.5.1
+//   node scripts/prepare-hachidori.mjs --release 0.6.0
 //   node scripts/prepare-hachidori.mjs --source C:\path\to\hachidori\extension
 //
 // Output: overlay/extensions/hachidori/ (+ chidoripop-extension.json with the ID).

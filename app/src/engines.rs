@@ -51,6 +51,7 @@ pub fn run(
     let t1 = Instant::now();
     let mut result = engine.recognize(&work)?;
     let t2 = Instant::now();
+    #[allow(clippy::float_cmp, reason = "exactly 1.0 when nothing scales")]
     if scale != 1.0 {
         result.scale(scale, scale);
     }

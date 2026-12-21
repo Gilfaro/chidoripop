@@ -130,6 +130,7 @@ impl Vocr {
         let min_width = num("vocr.min_width").unwrap_or(8);
         drop(meta);
         Ok(Self {
+            model,
             vocab,
             groups,
             cal,
@@ -138,7 +139,6 @@ impl Vocr {
             min_width,
             max_width,
             sections,
-            model,
         })
     }
 
@@ -147,7 +147,9 @@ impl Vocr {
         let (w, h) = (crop.width as usize, crop.height as usize);
         let mut grey = luma(crop);
         if line_dark(&grey, w, h) {
-            grey.iter_mut().for_each(|v| *v = 255 - *v);
+            for v in &mut grey {
+                *v = 255 - *v;
+            }
         }
         let (input, nw) = preprocess(
             &grey,
@@ -179,7 +181,7 @@ impl Vocr {
             Ok(a) => a.iter().copied().collect(),
             Err(_) => ortx(outputs["best"].try_extract_array::<i32>())?
                 .iter()
-                .map(|&v| v as i64)
+                .map(|&v| i64::from(v))
                 .collect(),
         };
         let topk = ortx(outputs["topk_logits"].try_extract_array::<f32>())?;
@@ -281,7 +283,7 @@ fn luma(img: &BgraImage) -> Vec<u8> {
     for y in 0..h {
         let row = &img.data[y * img.stride()..][..w * 4];
         for px in row.as_chunks::<4>().0 {
-            let (b, g, r) = (px[0] as u32, px[1] as u32, px[2] as u32);
+            let (b, g, r) = (u32::from(px[0]), u32::from(px[1]), u32::from(px[2]));
             out.push(((77 * r + 150 * g + 29 * b) >> 8) as u8);
         }
     }
@@ -302,7 +304,7 @@ fn line_dark(g: &[u8], w: usize, h: usize) -> bool {
         border.push(g[y * w + w - 1]);
     }
     border.sort_unstable();
-    let bg = border[border.len() / 2] as i32;
+    let bg = i32::from(border[border.len() / 2]);
     let mut hist = [0usize; 256];
     for &v in g {
         hist[v as usize] += 1;
@@ -322,7 +324,7 @@ fn line_dark(g: &[u8], w: usize, h: usize) -> bool {
     let d = 16.max((hi - lo) / 4);
     let (mut nd, mut nb) = (0usize, 0usize);
     for &v in g {
-        let v = v as i32;
+        let v = i32::from(v);
         if v < bg - d {
             nd += 1;
         } else if v > bg + d {
@@ -342,7 +344,7 @@ fn resized_width(w: usize, h: usize, height: usize, min_w: usize, max_w: usize) 
     q.clamp(min_w, max_w)
 }
 
-/// OpenCV INTER_LINEAR's source indices and fractions for an n_in → n_out resize.
+/// `OpenCV` `INTER_LINEAR`'s source indices and fractions for an `n_in` → `n_out` resize.
 fn coef(n_out: usize, n_in: usize) -> Vec<(i64, f32)> {
     let scale = 1.0 / (n_out as f64 / n_in as f64);
     (0..n_out)
@@ -415,8 +417,8 @@ fn preprocess(
         let (p0, p1) = (&g[r0 * w..][..w], &g[r1 * w..][..w]);
         for x in 0..padded {
             let (sx, s1, a0, a1) = cols[x.min(nw - 1)];
-            let h0 = p0[sx] as i64 * a0 + p0[s1] as i64 * a1;
-            let h1 = p1[sx] as i64 * a0 + p1[s1] as i64 * a1;
+            let h0 = i64::from(p0[sx]) * a0 + i64::from(p0[s1]) * a1;
+            let h1 = i64::from(p1[sx]) * a0 + i64::from(p1[s1]) * a1;
             let v = (((b0 * (h0 >> 4)) >> 16) + ((b1 * (h1 >> 4)) >> 16) + 2) >> 2;
             out[y * padded + x] = v.clamp(0, 255) as u8;
         }

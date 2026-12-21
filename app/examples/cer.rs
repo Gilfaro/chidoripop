@@ -9,7 +9,10 @@
 //! Variants: `vocr-textspot`, `vocr-ppv` / `vocr-mv` (PP-OCR's / meiki's
 //! recognizer for vertical lines) and combinations (`vocr-textspot-mv`);
 //! `meiki-ppocr` (meiki's detector, PP-OCR's recognizer), `meiki-mida`,
-//! `vocr-mida` (rtr46/mida's detector) and `meiki-mida-ppocr`.
+//! `vocr-mida` (rtr46/mida's detector) and `meiki-mida-ppocr`;
+//! `CER_MIDA=<file>` picks another mida model in the meiki folder.
+#![allow(clippy::print_stdout, reason = "a command-line tool")]
+use anyhow::Context;
 use chidoripop::config::{Config, EngineKind};
 use chidoripop_core::BgraImage;
 use std::collections::BTreeMap;
@@ -21,14 +24,22 @@ fn sub_lev(a: &[char], b: &[char]) -> (usize, usize) {
     for (i, ca) in a.iter().enumerate() {
         let mut cur = vec![(i + 1, 0); b.len() + 1];
         for (j, cb) in b.iter().enumerate() {
-            let sub = (prev[j].0 + (ca != cb) as usize, prev[j].1);
+            let sub = (prev[j].0 + usize::from(ca != cb), prev[j].1);
             let del = (prev[j + 1].0 + 1, prev[j + 1].1);
             let ins = (cur[j].0 + 1, cur[j].1);
-            cur[j + 1] = [sub, del, ins].into_iter().min_by_key(|x| x.0).unwrap();
+            // The first of the cheapest, as `min_by_key` picks.
+            cur[j + 1] = [del, ins]
+                .into_iter()
+                .fold(sub, |best, x| if x.0 < best.0 { x } else { best });
         }
         prev = cur;
     }
-    let (j, &(cost, start)) = prev.iter().enumerate().min_by_key(|(_, x)| x.0).unwrap();
+    // `prev` holds b.len() + 1 >= 1 entries.
+    let (j, &(cost, start)) = prev
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, x)| x.0)
+        .unwrap_or((0, &(a.len(), 0)));
     (cost, j - start)
 }
 
@@ -73,18 +84,22 @@ type Source = Box<dyn FnMut(&str) -> anyhow::Result<String>>;
 
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
-    let gt_path = args.next().expect("gt.json");
-    let root = std::path::PathBuf::from(args.next().expect("image root"));
+    let usage = "usage: cer <gt.json> <image root> [engine...]";
+    let gt_path = args.next().context(usage)?;
+    let root = std::path::PathBuf::from(args.next().context(usage)?);
     let names: Vec<String> = args.collect();
     let gt: BTreeMap<String, Vec<String>> =
         serde_json::from_str(&std::fs::read_to_string(&gt_path)?)?;
     let verbose = std::env::var_os("CER_VERBOSE").is_some();
-    let cfg = Config::load(&chidoripop::config::default_path()).unwrap_or_default();
+    let mut cfg = Config::load(&chidoripop::config::default_path()).unwrap_or_default();
+    if let Ok(m) = std::env::var("CER_MIDA") {
+        cfg.meiki.mida_model = m;
+    }
     for name in names {
         let mut source: Source = if let Some(path) = name.strip_prefix("json:") {
             let out: BTreeMap<String, Vec<String>> =
                 serde_json::from_str(&std::fs::read_to_string(path)?)?;
-            Box::new(move |rel| Ok(out.get(rel).map(|l| l.concat()).unwrap_or_default()))
+            Box::new(move |rel| Ok(out.get(rel).map_or_default(|l| l.concat())))
         } else {
             let mut cfg = cfg.clone();
             let kind: EngineKind = match name.as_str() {
@@ -92,7 +107,7 @@ fn main() -> anyhow::Result<()> {
                     for opt in n["meiki-".len()..].split('-') {
                         match opt {
                             "ppocr" => {
-                                cfg.meiki.recognizer = chidoripop_ocr_onnx::MeikiRecognizer::Ppocr
+                                cfg.meiki.recognizer = chidoripop_ocr_onnx::MeikiRecognizer::Ppocr;
                             }
                             "mida" => cfg.meiki.detector = chidoripop_ocr_onnx::MeikiDetector::Mida,
                             o => anyhow::bail!("meiki option {o:?}: ppocr, mida"),

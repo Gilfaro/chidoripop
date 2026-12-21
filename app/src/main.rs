@@ -5,7 +5,7 @@
 use anyhow::Result;
 use chidoripop::config::{self, Config, EngineKind, OverlayHost, Target};
 use chidoripop::controller::{Cmd, Controller, Sink};
-use chidoripop::keycapture::{self, Captured};
+use chidoripop::keycapture::{self, DialogResult, ShortcutEntry};
 use chidoripop::relay::{RelayEvent, RelayHost};
 use chidoripop::{models, picker, target};
 use chidoripop_capture::ScreenRect;
@@ -34,8 +34,8 @@ enum Ev {
     Hotkey(u32),
     Menu(MenuId),
     Picked(Option<ScreenRect>),
-    /// A new combo for a hotkey (tray: Hotkeys > ...).
-    Rebind(Action, Captured),
+    /// Result from the Configure Shortcuts dialog (tray: Configure Shortcuts…).
+    Shortcuts(DialogResult),
     /// The cursor watcher saw the mouse over text.
     CursorHit,
     /// A model download finished (tray: OCR engine > Download ...).
@@ -139,11 +139,31 @@ impl Action {
 
     fn label(self) -> &'static str {
         match self {
-            Action::Capture => "Capture now",
-            Action::PickRegion => "Pick region",
-            Action::PickWindow => "Use window under the mouse",
-            Action::ToggleAuto => "Toggle auto-recapture",
-            Action::ToggleOverlay => "Toggle overlay",
+            Action::Capture => "Capture Now",
+            Action::PickRegion => "Select Region",
+            Action::PickWindow => "Target Window Under Cursor",
+            Action::ToggleAuto => "Toggle Auto-Recapture",
+            Action::ToggleOverlay => "Toggle Overlay",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Action::Capture => "Read text in the target window or region",
+            Action::PickRegion => "Drag a rectangle on screen to capture",
+            Action::PickWindow => "Follow the window currently under the pointer",
+            Action::ToggleAuto => "Re-read automatically when the text changes",
+            Action::ToggleOverlay => "Show or hide hoverable text boxes",
+        }
+    }
+
+    fn default_key(self) -> &'static str {
+        match self {
+            Action::Capture => "Ctrl+Shift+Q",
+            Action::PickRegion => "Ctrl+Shift+R",
+            Action::PickWindow => "Ctrl+Shift+W",
+            Action::ToggleAuto => "Ctrl+Shift+A",
+            Action::ToggleOverlay => "Ctrl+Shift+H",
         }
     }
 
@@ -177,20 +197,33 @@ fn with_key(name: &str, key: &str) -> String {
     }
 }
 
-/// Tray text of a Hotkeys submenu entry.
-fn rebind_text(a: Action, hk: &config::Hotkeys) -> String {
-    let k = a.key(hk);
-    with_key(
-        &format!("{}…", a.label()),
-        if k.trim().is_empty() { "none" } else { k },
-    )
+/// Human-readable status line for the active capture target in the tray menu.
+fn target_summary(target: &Target) -> String {
+    match target {
+        Target::Foreground => "Target: Foreground window".into(),
+        Target::Window { exe, title, rect } => {
+            let name = exe
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .or_else(|| title.as_deref().filter(|s| !s.is_empty()))
+                .unwrap_or("Window");
+            match rect {
+                Some([_, _, w, h]) => format!("Target: Region in {name} ({w}\u{00d7}{h})"),
+                None => format!("Target: {name}"),
+            }
+        }
+        Target::Region { rect: [_, _, w, h] } => {
+            format!("Target: Screen region ({w}\u{00d7}{h})")
+        }
+    }
 }
 
 struct Menus {
     root: Menu,
     /// "Relay: …" status line at the top, shown while [relay] is enabled.
     relay: MenuItem,
-    relay_sep: PredefinedMenuItem,
+    /// Current target indicator at the top of the tray menu.
+    target_status: MenuItem,
     capture: MenuItem,
     region: MenuItem,
     window: MenuItem,
@@ -204,8 +237,8 @@ struct Menus {
     downloads: Vec<(EngineKind, MenuItem)>,
     owocr: MenuItem,
     engine_sep: PredefinedMenuItem,
-    /// Hotkeys submenu: one item per action, click to remap.
-    rebind: Vec<(Action, MenuItem)>,
+    /// Opens the unified Configure Shortcuts dialog.
+    shortcuts: MenuItem,
     config: MenuItem,
     log: MenuItem,
     reload: MenuItem,
@@ -258,14 +291,16 @@ fn init_logging(dir: &Path, level: &str) {
     }
 }
 
-fn tray_icon() -> Icon {
+fn tray_icon() -> Option<Icon> {
     // Resource 1 (assets/chidoripop.rc), at the small-icon size for this DPI.
     use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
     let n = match unsafe { GetSystemMetrics(SM_CXSMICON) } {
         n if n > 0 => n as u32,
         _ => 16,
     };
-    Icon::from_resource(1, Some((n, n))).expect("icon resource")
+    Icon::from_resource(1, Some((n, n)))
+        .map_err(|e| tracing::error!("tray icon: {e}"))
+        .ok()
 }
 
 fn open_path(p: &Path) {
@@ -273,12 +308,12 @@ fn open_path(p: &Path) {
 }
 
 fn open_url(url: &str) -> Result<(), String> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("only http(s) links are opened".into());
-    }
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::{HSTRING, w};
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("only http(s) links are opened".into());
+    }
     let r = unsafe {
         ShellExecuteW(
             None,
@@ -328,10 +363,11 @@ fn cursor_pos() -> Option<(i32, i32)> {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
     let mut p = POINT::default();
-    unsafe { GetCursorPos(&mut p).ok()? };
+    unsafe { GetCursorPos(&raw mut p).ok()? };
     Some((p.x, p.y))
 }
 
+#[allow(clippy::struct_excessive_bools, reason = "independent state flags")]
 struct App {
     cfg: Config,
     cfg_path: PathBuf,
@@ -342,7 +378,7 @@ struct App {
     ws: Option<chidoripop::ws::WsServer>,
     /// The Electron overlay host, when chidoripop.exe started it.
     electron: Option<std::process::Child>,
-    _tray: Option<TrayIcon>,
+    tray: Option<TrayIcon>,
     menus: Menus,
     hotkeys: HashMap<u32, Action>,
     hotkey_mgr: Option<GlobalHotKeyManager>,
@@ -408,7 +444,7 @@ impl App {
     fn toast(&mut self, text: impl Into<String>) {
         let text = text.into();
         tracing::info!("status: {text}");
-        if let Some(t) = &mut self._tray {
+        if let Some(t) = &mut self.tray {
             let _ = t.set_tooltip(Some(format!("chidoripop — {text}")));
         }
         self.post(&ToOverlay::Toast { text });
@@ -494,6 +530,9 @@ impl App {
 
     fn set_target(&mut self, t: Target) {
         self.cfg.target = t.clone();
+        self.menus
+            .target_status
+            .set_text(target_summary(&self.cfg.target));
         self.save_cfg();
         let _ = self.tx.send(Cmd::SetTarget(t));
     }
@@ -548,15 +587,15 @@ impl App {
                 .collect();
             self.cursor.set_rects(&self.hit);
         }
-        match &msg {
-            ToOverlay::Ocr { .. } => self.last_ocr = Some(msg.clone()),
+        self.post(&msg);
+        match msg {
+            ToOverlay::Ocr { .. } => self.last_ocr = Some(msg),
             ToOverlay::Clear => {
                 self.hit.clear();
                 self.last_ocr = None;
             }
             _ => {}
         }
-        self.post(&msg);
     }
 
     fn on_page(&mut self, json: &str) {
@@ -631,7 +670,7 @@ impl App {
                 });
             }
             FromOverlay::Log { text } if text.starts_with("popup warm-up") => {
-                tracing::info!("{text}")
+                tracing::info!("{text}");
             }
             FromOverlay::Log { text } => tracing::debug!("page: {text}"),
             FromOverlay::Bridge { .. } => self.on_host(json),
@@ -673,13 +712,14 @@ impl App {
                 }
             }
             Pending::Link => {
-                let linked = ok && value.get("linked").and_then(|v| v.as_bool()) == Some(true);
+                let linked =
+                    ok && value.get("linked").and_then(serde_json::Value::as_bool) == Some(true);
                 if linked && !self.hachidori_linked {
                     self.hachidori_linked = true;
                     self.post(&ToOverlay::WarmPopup);
                 }
                 if linked {
-                    if value.get("changed").and_then(|v| v.as_bool()) == Some(true) {
+                    if value.get("changed").and_then(serde_json::Value::as_bool) == Some(true) {
                         self.toast("linked to the sharing Hachidori");
                     }
                 } else {
@@ -724,13 +764,13 @@ impl App {
         }
     }
 
-    fn on_menu(&mut self, id: MenuId) {
+    fn on_menu(&mut self, id: &MenuId) {
         let m = &self.menus;
-        if id == *m.capture.id() {
+        if id == m.capture.id() {
             self.action(Action::Capture);
-        } else if id == *m.region.id() {
+        } else if id == m.region.id() {
             self.action(Action::PickRegion);
-        } else if id == *m.window.id() {
+        } else if id == m.window.id() {
             // From the tray the mouse is on the tray: use the last active window.
             let me = std::process::id();
             match chidoripop_capture::window::list()
@@ -743,27 +783,27 @@ impl App {
                 }
                 None => self.toast("no window found"),
             }
-        } else if id == *m.auto.id() {
+        } else if id == m.auto.id() {
             self.action(Action::ToggleAuto);
-        } else if id == *m.overlay.id() {
+        } else if id == m.overlay.id() {
             self.action(Action::ToggleOverlay);
-        } else if id == *m.debug.id() {
+        } else if id == m.debug.id() {
             self.cfg.overlay.debug = !self.cfg.overlay.debug;
             self.menus.debug.set_checked(self.cfg.overlay.debug);
             self.post(&ToOverlay::Options {
                 debug: self.cfg.overlay.debug,
             });
             self.save_cfg();
-        } else if id == *m.config.id() {
+        } else if id == m.config.id() {
             if !self.cfg_path.exists() {
                 self.save_cfg();
             }
             let _ = std::process::Command::new("notepad")
                 .arg(&self.cfg_path)
                 .spawn();
-        } else if id == *m.log.id() {
+        } else if id == m.log.id() {
             open_path(&config::config_dir().join("chidoripop.log"));
-        } else if id == *m.reload.id() {
+        } else if id == m.reload.id() {
             match Config::load(&self.cfg_path) {
                 Ok(c) => {
                     self.cfg = c.clone();
@@ -782,16 +822,15 @@ impl App {
                 }
                 Err(e) => self.toast(format!("config: {e:#}")),
             }
-        } else if let Some((a, _)) = m.rebind.iter().find(|(_, item)| *item.id() == id) {
-            let a = *a;
-            self.start_rebind(a);
+        } else if id == m.shortcuts.id() {
+            self.open_shortcuts_dialog();
         } else if let Some((k, _)) = m.engines.iter().find(|(_, item)| *item.id() == id) {
             let k = *k;
             self.set_engine(k);
         } else if let Some((k, _)) = m.downloads.iter().find(|(_, item)| *item.id() == id) {
             let k = *k;
             self.start_download(k);
-        } else if id == *m.owocr.id() {
+        } else if id == m.owocr.id() {
             let _ = open_url(models::OWOCR_URL);
         }
     }
@@ -929,58 +968,67 @@ impl App {
         }
     }
 
-    /// Tray: Hotkeys > action. All hotkeys are off while waiting, so pressing
-    /// the current combo again just keeps it.
-    fn start_rebind(&mut self, a: Action) {
+    /// Tray: Configure Shortcuts… — opens the unified shortcut configuration
+    /// dialog. All hotkeys are unregistered while it is open so pressing any
+    /// combo (including existing ones) reaches the dialog cleanly.
+    fn open_shortcuts_dialog(&mut self) {
         if self.rebinding {
+            keycapture::focus_existing();
             return;
         }
         self.rebinding = true;
         self.unregister_hotkeys();
+        let entries: Vec<ShortcutEntry> = Action::ALL
+            .into_iter()
+            .map(|a| ShortcutEntry {
+                label: a.label(),
+                description: a.description(),
+                current: a.key(&self.cfg.hotkeys).to_string(),
+                default: a.default_key(),
+            })
+            .collect();
         let p = self.proxy.clone();
-        let current = a.key(&self.cfg.hotkeys).to_string();
-        keycapture::capture(a.label(), &current, Duration::from_secs(30), move |c| {
-            let _ = p.send_event(Ev::Rebind(a, c));
+        keycapture::open_dialog(entries, move |res| {
+            let _ = p.send_event(Ev::Shortcuts(res));
         });
     }
 
-    fn finish_rebind(&mut self, a: Action, c: Captured) {
+    fn finish_shortcuts(&mut self, res: DialogResult) {
         self.rebinding = false;
-        let new = match c {
-            Captured::Cancel => {
-                self.apply_hotkeys();
-                self.toast("hotkey unchanged");
-                return;
-            }
-            Captured::Clear => String::new(),
-            Captured::Combo(s) => s,
+        let DialogResult::Saved(new_keys) = res else {
+            self.apply_hotkeys();
+            return;
         };
-        let same = |x: &str, y: &str| match (x.parse::<HotKey>(), y.parse::<HotKey>()) {
-            (Ok(x), Ok(y)) => x.id() == y.id(),
-            _ => false,
-        };
-        if let Some(other) = Action::ALL
+        if new_keys.len() != Action::ALL.len() {
+            self.apply_hotkeys();
+            return;
+        }
+        let changed = Action::ALL
             .into_iter()
-            .find(|o| *o != a && same(o.key(&self.cfg.hotkeys), &new))
-        {
+            .zip(&new_keys)
+            .any(|(a, k)| !keycapture::same_hotkey(a.key(&self.cfg.hotkeys), k));
+        let old = self.cfg.hotkeys.clone();
+        for (a, k) in Action::ALL.into_iter().zip(new_keys) {
+            *a.key_mut(&mut self.cfg.hotkeys) = k;
+        }
+        let failed = self.apply_hotkeys();
+        if !failed.is_empty() {
+            let names: Vec<&str> = failed.iter().map(|a| a.label()).collect();
+            for &a in &failed {
+                *a.key_mut(&mut self.cfg.hotkeys) = a.key(&old).to_string();
+            }
             self.apply_hotkeys();
-            self.toast(format!("{new} is already \"{}\"", other.label()));
+            self.save_cfg();
+            self.toast(format!(
+                "Could not register shortcut for {} (in use by another application)",
+                names.join(", ")
+            ));
             return;
         }
-        let old = std::mem::replace(a.key_mut(&mut self.cfg.hotkeys), new.clone());
-        if self.apply_hotkeys().contains(&a) {
-            // Taken by another program.
-            *a.key_mut(&mut self.cfg.hotkeys) = old;
-            self.apply_hotkeys();
-            self.toast(format!("{new} is in use by another program"));
-            return;
+        if changed {
+            self.save_cfg();
+            self.toast("Shortcuts saved");
         }
-        self.save_cfg();
-        self.toast(if new.is_empty() {
-            format!("\"{}\": no hotkey", a.label())
-        } else {
-            format!("\"{}\": {new}", a.label())
-        });
     }
 
     fn unregister_hotkeys(&mut self) {
@@ -1004,14 +1052,12 @@ impl App {
         }
         let hk = &self.cfg.hotkeys;
         let m = &self.menus;
-        m.capture.set_text(with_key("Capture now", &hk.capture));
-        m.region.set_text(with_key("Pick region…", &hk.pick_region));
-        m.auto.set_text(with_key("Auto-recapture", &hk.toggle_auto));
+        m.capture.set_text(with_key("Capture Now", &hk.capture));
+        m.region
+            .set_text(with_key("Select Region\u{2026}", &hk.pick_region));
+        m.auto.set_text(with_key("Auto-Recapture", &hk.toggle_auto));
         m.overlay
-            .set_text(with_key("Show overlay", &hk.toggle_overlay));
-        for (a, item) in &m.rebind {
-            item.set_text(rebind_text(*a, hk));
-        }
+            .set_text(with_key("Show Overlay", &hk.toggle_overlay));
         failed
     }
 
@@ -1027,7 +1073,7 @@ impl App {
     /// Returns whether it changed.
     fn apply_relay(&mut self) -> bool {
         let want = self.cfg.relay.enabled.then(|| self.cfg.relay.clone());
-        if want.as_ref() == self.relay.as_ref().map(|r| r.cfg()) {
+        if want.as_ref() == self.relay.as_ref().map(chidoripop::relay::RelayHost::cfg) {
             return false;
         }
         // Dropping joins the relay thread, so the port is free again.
@@ -1039,7 +1085,7 @@ impl App {
         };
         self.set_relay_status(Some(format!("Relay: starting on port {}…", cfg.port)));
         let p = self.proxy.clone();
-        match RelayHost::start(cfg.clone(), move |e| {
+        match RelayHost::start(cfg, move |e| {
             let _ = p.send_event(Ev::Relay(e));
         }) {
             Ok(r) => self.relay = Some(r),
@@ -1086,13 +1132,12 @@ impl App {
             Some(t) => {
                 m.relay.set_text(t);
                 if !self.relay_shown {
-                    let _ = m.root.prepend_items(&[&m.relay, &m.relay_sep]);
+                    let _ = m.root.prepend(&m.relay);
                     self.relay_shown = true;
                 }
             }
             None if self.relay_shown => {
                 let _ = m.root.remove(&m.relay);
-                let _ = m.root.remove(&m.relay_sep);
                 self.relay_shown = false;
             }
             None => {}
@@ -1100,6 +1145,9 @@ impl App {
     }
 
     fn sync_menus(&self) {
+        self.menus
+            .target_status
+            .set_text(target_summary(&self.cfg.target));
         self.menus.auto.set_checked(self.cfg.auto.enabled);
         self.menus.debug.set_checked(self.cfg.overlay.debug);
         for (k, item) in &self.menus.engines {
@@ -1189,24 +1237,28 @@ fn build_menus(cfg: &Config) -> (Menu, Menus) {
     let m = Menus {
         root: menu.clone(),
         relay: MenuItem::new("Relay", false, None),
-        relay_sep: PredefinedMenuItem::separator(),
-        capture: MenuItem::new(with_key("Capture now", &hk.capture), true, None),
-        region: MenuItem::new(with_key("Pick region…", &hk.pick_region), true, None),
-        window: MenuItem::new("Use last active window", true, None),
+        target_status: MenuItem::new(target_summary(&cfg.target), false, None),
+        capture: MenuItem::new(with_key("Capture Now", &hk.capture), true, None),
+        region: MenuItem::new(
+            with_key("Select Region\u{2026}", &hk.pick_region),
+            true,
+            None,
+        ),
+        window: MenuItem::new("Target Last Active Window", true, None),
         auto: CheckMenuItem::new(
-            with_key("Auto-recapture", &hk.toggle_auto),
+            with_key("Auto-Recapture", &hk.toggle_auto),
             true,
             cfg.auto.enabled,
             None,
         ),
         overlay: CheckMenuItem::new(
-            with_key("Show overlay", &hk.toggle_overlay),
+            with_key("Show Overlay", &hk.toggle_overlay),
             true,
             true,
             None,
         ),
-        debug: CheckMenuItem::new("Show OCR boxes", true, cfg.overlay.debug, None),
-        engine_menu: Submenu::new("OCR engine", true),
+        debug: CheckMenuItem::new("Show OCR Boxes", true, cfg.overlay.debug, None),
+        engine_menu: Submenu::new("OCR Engine", true),
         engines: ENGINES
             .into_iter()
             .map(|k| {
@@ -1222,37 +1274,31 @@ fn build_menus(cfg: &Config) -> (Menu, Menus) {
             .map(|k| {
                 (
                     k,
-                    MenuItem::new(format!("Download {}…", engine_name(k)), true, None),
+                    MenuItem::new(format!("Download {}\u{2026}", engine_name(k)), true, None),
                 )
             })
             .collect(),
-        owocr: MenuItem::new("OneOCR / Screen AI setup (owocr)…", true, None),
+        owocr: MenuItem::new("Set Up OneOCR / Screen AI (owocr)\u{2026}", true, None),
         engine_sep: PredefinedMenuItem::separator(),
-        rebind: Action::ALL
-            .into_iter()
-            .map(|a| (a, MenuItem::new(rebind_text(a, hk), true, None)))
-            .collect(),
-        config: MenuItem::new("Edit config", true, None),
-        log: MenuItem::new("Open log", true, None),
-        reload: MenuItem::new("Reload config", true, None),
+        shortcuts: MenuItem::new("Configure Shortcuts\u{2026}", true, None),
+        config: MenuItem::new("Edit Configuration\u{2026}", true, None),
+        log: MenuItem::new("Open Log", true, None),
+        reload: MenuItem::new("Reload Configuration", true, None),
         quit: MenuItem::new("Quit", true, None),
     };
-    let hotkey_menu = Submenu::new("Hotkeys", true);
-    for (_, item) in &m.rebind {
-        let _ = hotkey_menu.append(item);
-    }
-    let sep = PredefinedMenuItem::separator();
     let _ = menu.append_items(&[
+        &m.target_status,
+        &PredefinedMenuItem::separator(),
         &m.capture,
         &m.region,
         &m.window,
-        &sep,
+        &PredefinedMenuItem::separator(),
         &m.auto,
         &m.overlay,
         &m.debug,
-        &m.engine_menu,
-        &hotkey_menu,
         &PredefinedMenuItem::separator(),
+        &m.engine_menu,
+        &m.shortcuts,
         &m.config,
         &m.reload,
         &m.log,
@@ -1318,7 +1364,7 @@ fn main() {
         let _ = cfg.save(&cfg_path);
     } else if load_err.is_none() {
         if cfg.migrate() {
-            tracing::info!("config: switched PP-OCR to the v0.3 models");
+            tracing::info!("config: migrated settings from an older version");
             if let Err(e) = cfg.save(&cfg_path) {
                 tracing::warn!("config: {e:#}");
             }
@@ -1337,8 +1383,8 @@ fn main() {
     // in the background (then the old ones are deleted) and switch back
     // to the configured engine once they're in.
     let wanted = cfg.general.engine;
-    // A CPU-only ONNX Runtime from an older release: replaced by the
-    // DirectML build the same way (used from the next start).
+    // A CPU-only or DirectML ONNX Runtime from an older release: replaced by
+    // the WebGPU build the same way (used from the next start).
     models::remove_replaced_runtime(&cfg);
     let upgrade =
         models::upgrade_pending(&cfg).map(|what| (wanted, models::available(wanted, &cfg), what));
@@ -1371,10 +1417,13 @@ fn main() {
     let (tx, rx) = channel();
     {
         let c = Controller::new(cfg.effective(), ProxySink(proxy.clone()));
-        std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("ocr".into())
-            .spawn(move || c.run(rx))
-            .expect("ocr thread");
+            .spawn(move || c.run(&rx));
+        if let Err(e) = spawned {
+            tracing::error!("ocr thread: {e}");
+            return;
+        }
     }
 
     {
@@ -1411,7 +1460,7 @@ fn main() {
         overlay: None,
         ws: None,
         electron: None,
-        _tray: None,
+        tray: None,
         menus,
         hotkeys,
         hotkey_mgr,
@@ -1441,10 +1490,15 @@ fn main() {
     event_loop.run(move |event, target, flow| {
         match event {
             Event::NewEvents(StartCause::Init) => {
-                app._tray = TrayIconBuilder::new()
-                    .with_menu(Box::new(menu.take().unwrap()))
-                    .with_tooltip("chidoripop — OCR + Hachidori")
-                    .with_icon(tray_icon())
+                let mut tray =
+                    TrayIconBuilder::new().with_tooltip("chidoripop — OCR + Hachidori");
+                if let Some(m) = menu.take() {
+                    tray = tray.with_menu(Box::new(m));
+                }
+                if let Some(i) = tray_icon() {
+                    tray = tray.with_icon(i);
+                }
+                app.tray = tray
                     .build()
                     .map_err(|e| tracing::error!("tray: {e}"))
                     .ok();
@@ -1475,7 +1529,7 @@ fn main() {
                             Ev::Page,
                             Ev::Host,
                             web,
-                            ext,
+                            ext.as_deref(),
                             ext_id,
                             config::config_dir().join("webview"),
                         ) {
@@ -1520,7 +1574,7 @@ fn main() {
                 Ev::Status(s) => app.toast(s),
                 Ev::Page(json) => app.on_page(&json),
                 Ev::Host(json) => app.on_host(&json),
-                Ev::Rebind(a, c) => app.finish_rebind(a, c),
+                Ev::Shortcuts(res) => app.finish_shortcuts(res),
                 Ev::Downloaded(k, r) => app.finish_download(k, r),
                 Ev::Upgraded(k, ok, r) => app.finish_upgrade(k, ok, r),
                 Ev::Relay(e) => app.on_relay(e),
@@ -1539,12 +1593,11 @@ fn main() {
                         *flow = ControlFlow::Exit;
                         return;
                     }
-                    app.on_menu(id);
+                    app.on_menu(&id);
                 }
                 Ev::Picked(r) => {
                     app.picking = false;
-                    match r {
-                    Some(r) => {
+                    if let Some(r) = r {
                         let t = target::target_from_region(r);
                         let what = match &t {
                             Target::Window { exe, .. } => format!("region in {}", exe.as_deref().unwrap_or("window")),
@@ -1552,9 +1605,7 @@ fn main() {
                         };
                         app.toast(format!("target: {what}"));
                         app.set_target(t);
-                    }
-                    None => tracing::info!("region pick cancelled"),
-                    }
+                    } else { tracing::info!("region pick cancelled") }
                 }
             },
             _ => {}

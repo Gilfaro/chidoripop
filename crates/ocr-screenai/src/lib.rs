@@ -69,8 +69,7 @@ fn resolve(name: *const c_char) -> Option<PathBuf> {
 extern "C" fn file_size(name: *const c_char) -> u32 {
     resolve(name)
         .and_then(|p| std::fs::metadata(p).ok())
-        .map(|m| m.len() as u32)
-        .unwrap_or(0)
+        .map_or(0, |m| m.len() as u32)
 }
 
 extern "C" fn file_content(name: *const c_char, size: u32, out: *mut c_void) {
@@ -78,7 +77,7 @@ extern "C" fn file_content(name: *const c_char, size: u32, out: *mut c_void) {
     match std::fs::read(&path) {
         Ok(bytes) => {
             let n = bytes.len().min(size as usize);
-            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out as *mut u8, n) };
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out.cast::<u8>(), n) };
         }
         Err(e) => tracing::warn!("screen ai: cannot read {}: {e}", path.display()),
     }
@@ -103,7 +102,7 @@ unsafe impl Send for ScreenAi {}
 
 impl ScreenAi {
     pub fn new(dir: Option<&Path>, light_mode: bool) -> Result<Self> {
-        let dir = dir.map(Path::to_path_buf).unwrap_or_else(default_dir);
+        let dir = dir.map_or_else(default_dir, Path::to_path_buf);
         let dll = dir.join("chrome_screen_ai.dll");
         if !dll.exists() {
             bail!(
@@ -157,7 +156,7 @@ impl OcrEngine for ScreenAi {
         let bitmap = SkBitmap {
             pixel_ref: std::ptr::null(),
             pixmap: SkPixmap {
-                pixels: rgba.as_ptr() as *const c_void,
+                pixels: rgba.as_ptr().cast::<c_void>(),
                 row_bytes: work.width as usize * 4,
                 info: SkImageInfo {
                     color_info: SkColorInfo {
@@ -174,7 +173,7 @@ impl OcrEngine for ScreenAi {
             flags: 0,
         };
         let mut len = 0u32;
-        let ptr = unsafe { (self.perform)(&bitmap, &mut len) };
+        let ptr = unsafe { (self.perform)(&raw const bitmap, &raw mut len) };
         if ptr.is_null() {
             bail!("Screen AI PerformOCR returned nothing");
         }
@@ -243,6 +242,7 @@ impl OcrEngine for ScreenAi {
             }
             out.lines.push(line);
         }
+        #[allow(clippy::float_cmp, reason = "exactly 1.0 when nothing scales")]
         if scale != 1.0 {
             out.scale(scale, scale);
         }

@@ -2,12 +2,17 @@
 //! print text + timings. Used to pick defaults for this machine.
 //!
 //!   chidoripop-bench fixtures/*.png
-//!   chidoripop-bench --engine all --repeat 5 fixtures/h_textbox.png
-//!   chidoripop-bench --engine ppocr --json fixtures/v_columns.png
+//!   chidoripop-bench --engine all --repeat 5 `fixtures/h_textbox.png`
+//!   chidoripop-bench --engine ppocr --json `fixtures/v_columns.png`
 //!   chidoripop-bench --window "notepad" --engine oneocr
 //!   chidoripop-bench --screen 0,0,800,200
-//!   chidoripop-bench --encode fixtures/h_textbox.png      (WebP/AVIF timings)
+//!   chidoripop-bench --encode `fixtures/h_textbox.png`      (WebP/AVIF timings)
 //!   chidoripop-bench --draw out/ fixtures/*.png            (glyph boxes drawn)
+#![allow(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "a command-line tool"
+)]
 
 use anyhow::{Context, Result, bail};
 use chidoripop::config::{Config, EngineKind};
@@ -125,8 +130,7 @@ fn apply_overrides(cfg: Config, set: &[(String, String)]) -> Result<Config> {
     for (k, v) in set {
         let (section, key) = k.split_once('.').context("--set section.key=value")?;
         let value: toml::Value = toml::from_str::<toml::Table>(&format!("v = {v}"))
-            .map(|t| t["v"].clone())
-            .unwrap_or_else(|_| toml::Value::String(v.clone()));
+            .map_or_else(|_| toml::Value::String(v.clone()), |t| t["v"].clone());
         doc.get_mut(section)
             .and_then(|s| s.as_table_mut())
             .context("unknown section")?
@@ -145,10 +149,10 @@ fn load_source(s: &Source) -> Result<(String, BgraImage)> {
             let img = chidoripop_capture::gdi::capture_window(w.hwnd, w.client.w, w.client.h)
                 .ok()
                 .filter(|i| !i.is_blank())
-                .map(Ok)
-                .unwrap_or_else(|| {
-                    chidoripop_capture::wgc::capture_window(w.hwnd, w.frame, w.client)
-                })?;
+                .map_or_else(
+                    || chidoripop_capture::wgc::capture_window(w.hwnd, w.frame, w.client),
+                    Ok,
+                )?;
             eprintln!(
                 "captured {:?} ({}) in {:.1} ms",
                 w.title,
@@ -244,7 +248,9 @@ fn main() -> Result<()> {
                 ocr.push(ms(timings.ocr));
                 last = Some((res, timings));
             }
-            let (res, timings) = last.unwrap();
+            let Some((res, timings)) = last else {
+                continue;
+            };
             if let Some(dir) = &args.draw {
                 let file = std::path::Path::new(dir).join(format!(
                     "{}_{}.png",

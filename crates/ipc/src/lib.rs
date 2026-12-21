@@ -1,5 +1,5 @@
 //! Messages between chidoripop.exe and the overlay (page or Electron host).
-//! The same JSON goes over the in-process WebView2 bridge and the
+//! The same JSON goes over the in-process `WebView2` bridge and the
 //! Electron WebSocket.
 
 use chidoripop_core::OcrResult;
@@ -48,7 +48,7 @@ pub enum ToOverlay {
     /// Render one hidden popup so its fonts load before the first hover.
     WarmPopup,
     /// Call `popupBridge(id, name, args)` in the extension host page
-    /// (Electron host; WebView2 evaluates it directly).
+    /// (Electron host; `WebView2` evaluates it directly).
     BridgeCall {
         id: u64,
         name: String,

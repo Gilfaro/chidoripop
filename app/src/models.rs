@@ -1,19 +1,20 @@
 //! Which OCR engines have their files, and downloading the ONNX ones.
 //!
-//! OneOCR and Screen AI are Microsoft's and Google's own binaries: they are
+//! `OneOCR` and Screen AI are Microsoft's and Google's own binaries: they are
 //! never shipped or fetched here; owocr's instructions set them up.
 //! PP-OCR (Apache-2.0), meiki (LGPL-3.0) and VOCR (GPL-3.0-or-later,
 //! weights for non-commercial use) models, and ONNX Runtime (MIT),
 //! are downloaded on request into %APPDATA%\popup, using the curl.exe and
 //! tar.exe that come with Windows 10 and later. Sources are pinned (model
-//! repo commits, the ONNX Runtime wheel from PyPI) and every file's SHA-256
+//! repo commits, the ONNX Runtime wheel from `PyPI`) and every file's SHA-256
 //! is checked before it's kept.
 
 use crate::config::{Config, EngineKind};
 use anyhow::{Context, Result, bail};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-/// owocr's setup instructions for OneOCR and Screen AI.
+/// owocr's setup instructions for `OneOCR` and Screen AI.
 pub const OWOCR_URL: &str = "https://github.com/AuroraWright/owocr";
 
 const PPOCR_URL: &str = "https://huggingface.co/Kellenok/PP-OCRv6_manga/resolve/dc5deb951a8818bfa4d067e0f84a300dd824a5cc";
@@ -22,27 +23,27 @@ const MEIKI_REC_URL: &str = "https://huggingface.co/rtr46/meiki.txt.recognition.
 /// mida, the opt-in `detector = "mida"` of the meiki and VOCR engines
 /// (experimental; its licence is not stated).
 const MIDA_URL: &str =
-    "https://huggingface.co/rtr46/mida/resolve/8503f1ccf4bc214b9c4710b5d19cba5ce422df83";
+    "https://huggingface.co/rtr46/mida/resolve/5b4f82070625df0ea1c3479d9b16380b78bb4535";
 /// vita-vn-ocr's ONNX recognizers (a GitHub release; its assets are immutable).
 const VOCR_URL: &str = "https://github.com/bee-san/vita-vn-ocr/releases/download/v0.5.1-onnx.2";
 /// textspot-desktop, the opt-in `[vocr] detector = "textspot"`.
 const TEXTSPOT_URL: &str =
     "https://github.com/bee-san/vita-vn-ocr/releases/download/v0.5.3-textspot-desktop.1";
 
-/// ONNX Runtime 1.24.4's DirectML build (the newest; it lags the CPU
-/// releases): the PyPI wheel (25 MB) carries onnxruntime.dll and
-/// DirectML.dll 1.15.4, the same as NuGet's packages. It runs on the CPU too
-/// (`[ppocr] directml = false`). Formerly the CPU-only 1.31.1 wheel, which
-/// onnxruntime.dll as the 83 MB GitHub zip.
-const ORT_VERSION: &str = "1.24.4 (DirectML)";
-const ORT_WHEEL: &str = "https://files.pythonhosted.org/packages/88/ea/33814eb0ec96775eda4c1d30b0d86e91d7d2cd0d84c66d3915aef0e06fa3/onnxruntime_directml-1.24.4-cp312-cp312-win_amd64.whl";
-const ORT_WHEEL_SHA256: &str = "f2ecb68b7b7b259d2ef3112ae760149f9b5a1e7c0fbb73d539da6250a648a614";
+/// ONNX Runtime 1.27.0's `WebGPU` build from `PyPI` (MIT): carries
+/// `onnxruntime.dll`, `dxcompiler.dll`, `dxil.dll`, and
+/// `onnxruntime_providers_shared.dll`. Runs on GPU (D3D12 via Dawn) and
+/// on the CPU (`[ppocr] webgpu = false`). Replaces older CPU-only and
+/// `DirectML` 1.24.4 builds automatically on startup.
+const ORT_VERSION: &str = "1.27.0 (WebGPU)";
+const ORT_WHEEL: &str = "https://files.pythonhosted.org/packages/df/28/016260c51c877ba5b3eba823b43107e894659e73e0ecf250eb07e801e3c2/onnxruntime_webgpu-1.27.0-cp312-cp312-win_amd64.whl";
+const ORT_WHEEL_SHA256: &str = "7ef99275b13e8cb9584bd0db7a6f00ebf76095601eeccf7d34749b89ee991c19";
 
 /// SHA-256 of the files at the pinned commits, by file name.
 const HASHES: [(&str, &str); 12] = [
     (
-        "mida_l_alpha_v0.0.1.onnx",
-        "9f72bce58b50b1837bb16e81c5c035d32d9cd45d84dcef56f0b6fb2ef25e8aed",
+        "mida_l_alpha_v0.0.3.onnx",
+        "b3cb966fdc221891337a6c3f04b5a862f73f788ff38b1cec829918297c888738",
     ),
     (
         "textspot_desktop.onnx",
@@ -181,12 +182,13 @@ fn ppocr_lm(cfg: &Config, with: &'static str, without: &'static str) -> &'static
     }
 }
 
-/// ONNX Runtime's DirectML build is installed. A CPU-only runtime from an
-/// older version still works, and is replaced on the next download.
+/// ONNX Runtime's `WebGPU` build is installed. An older CPU-only or `DirectML`
+/// runtime still works (falling back to CPU) and is replaced on startup or
+/// the next download.
 fn runtime_ok(cfg: &Config) -> bool {
     #[cfg(feature = "onnx")]
     return chidoripop_ocr_onnx::runtime_present(&cfg.ppocr)
-        && chidoripop_ocr_onnx::runtime_has_directml(&cfg.ppocr);
+        && chidoripop_ocr_onnx::runtime_has_webgpu(&cfg.ppocr);
     #[cfg(not(feature = "onnx"))]
     {
         let _ = cfg;
@@ -195,7 +197,7 @@ fn runtime_ok(cfg: &Config) -> bool {
 }
 
 /// Downloads what `kind` is missing (models, and ONNX Runtime if absent).
-/// `step` reports progress ("downloading manga_rec_v0.3.onnx").
+/// `step` reports progress ("downloading `manga_rec_v0.3.onnx`").
 pub fn download(kind: EngineKind, cfg: &Config, step: &dyn Fn(&str)) -> Result<()> {
     if !downloadable(kind) {
         bail!("{kind:?} can't be downloaded");
@@ -390,13 +392,13 @@ pub fn ppocr_upgrade_pending(cfg: &Config) -> bool {
     !legacy_ppocr(cfg).is_empty()
 }
 
-/// A CPU-only ONNX Runtime that an older release downloaded (into
-/// %APPDATA%), to replace with the DirectML build. A runtime set in the
+/// A CPU-only or `DirectML` ONNX Runtime that an older release downloaded
+/// (into %APPDATA%), to replace with the `WebGPU` build. A runtime set in the
 /// config or put elsewhere by hand is left alone.
 fn legacy_runtime(cfg: &Config) -> Option<PathBuf> {
     #[cfg(feature = "onnx")]
     {
-        if cfg.ppocr.runtime.is_some() || chidoripop_ocr_onnx::runtime_has_directml(&cfg.ppocr) {
+        if cfg.ppocr.runtime.is_some() || chidoripop_ocr_onnx::runtime_has_webgpu(&cfg.ppocr) {
             return None;
         }
         let p = chidoripop_ocr_onnx::runtime_path(&cfg.ppocr)?;
@@ -423,9 +425,9 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 /// the toast names, or None.
 pub fn upgrade_pending(cfg: &Config) -> Option<&'static str> {
     match (ppocr_upgrade_pending(cfg), legacy_runtime(cfg).is_some()) {
-        (true, true) => Some("the PP-OCR models (v0.3) and ONNX Runtime (DirectML build)"),
+        (true, true) => Some("the PP-OCR models (v0.3) and ONNX Runtime (WebGPU build)"),
         (true, false) => Some("the PP-OCR models (v0.3)"),
-        (false, true) => Some("ONNX Runtime (DirectML build)"),
+        (false, true) => Some("ONNX Runtime (WebGPU build)"),
         (false, false) => None,
     }
 }
@@ -442,8 +444,8 @@ pub fn upgrade(cfg: &Config, step: &dyn Fn(&str)) -> Result<()> {
     Ok(())
 }
 
-/// Deletes a runtime that was replaced while it was loaded (it was renamed
-/// aside then). Call before ONNX Runtime loads.
+/// Deletes runtimes and legacy `DirectML.dll` that were replaced while loaded
+/// (they were renamed aside then). Call before ONNX Runtime loads.
 pub fn remove_replaced_runtime(cfg: &Config) {
     #[cfg(feature = "onnx")]
     let dir = cfg
@@ -457,11 +459,20 @@ pub fn remove_replaced_runtime(cfg: &Config) {
         let _ = cfg;
         crate::config::config_dir().join("runtime")
     };
-    let old = dir.join(format!("{RUNTIME_FILE}.old"));
-    if old.is_file() {
-        match std::fs::remove_file(&old) {
-            Ok(()) => tracing::info!("removed the replaced runtime {}", old.display()),
-            Err(e) => tracing::warn!("removing {}: {e}", old.display()),
+    let mut stale = vec![
+        dir.join(format!("{RUNTIME_FILE}.old")),
+        dir.join("DirectML.dll.old"),
+    ];
+    // Once the WebGPU build is in place, DirectML.dll is no longer needed.
+    if dir.join("dxcompiler.dll").is_file() {
+        stale.push(dir.join("DirectML.dll"));
+    }
+    for old in stale {
+        if old.is_file() {
+            match std::fs::remove_file(&old) {
+                Ok(()) => tracing::info!("removed the replaced runtime {}", old.display()),
+                Err(e) => tracing::warn!("removing {}: {e}", old.display()),
+            }
         }
     }
 }
@@ -510,7 +521,7 @@ fn mida_file(cfg: &Config, meiki_dir: &Path) -> Download {
     #[cfg(not(feature = "onnx"))]
     let f = {
         let _ = cfg;
-        "mida_l_alpha_v0.0.1.onnx"
+        "mida_l_alpha_v0.0.3.onnx"
     };
     (format!("{MIDA_URL}/{f}"), meiki_dir.join(f), known_hash(f))
 }
@@ -619,11 +630,14 @@ fn file_sha256(p: &Path) -> Result<String> {
         }
         h.update(&buf[..n]);
     }
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(h.finalize().iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    }))
 }
 
-/// ONNX Runtime: only onnxruntime.dll out of the wheel (a zip), renamed
-/// so it never collides with the one OneOCR loads.
+/// ONNX Runtime: extracts `onnxruntime.dll` (renamed so it never collides with
+/// the one `OneOCR` loads) and the `WebGPU` shader/provider DLLs from the wheel.
 fn fetch_runtime(dest: &Path) -> Result<()> {
     let tmp = std::env::temp_dir().join(format!("chidoripop-ort-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
@@ -631,21 +645,22 @@ fn fetch_runtime(dest: &Path) -> Result<()> {
     let result = (|| {
         let zip = tmp.join("ort.zip");
         fetch(ORT_WHEEL, &zip, Some(ORT_WHEEL_SHA256))?;
-        let (ort, dml) = (
-            "onnxruntime/capi/onnxruntime.dll",
-            "onnxruntime/capi/DirectML.dll",
-        );
-        run(
-            "tar.exe",
-            &[
-                "-xf".as_ref(),
-                zip.as_os_str(),
-                "-C".as_ref(),
-                tmp.as_os_str(),
-                ort.as_ref(),
-                dml.as_ref(),
-            ],
-        )?;
+        let ort = "onnxruntime/capi/onnxruntime.dll";
+        let siblings = [
+            "dxil.dll",
+            "dxcompiler.dll",
+            "onnxruntime_providers_shared.dll",
+        ];
+        let mut entries: Vec<String> = vec![ort.to_string()];
+        entries.extend(siblings.iter().map(|s| format!("onnxruntime/capi/{s}")));
+        let mut args: Vec<&std::ffi::OsStr> = vec![
+            "-xf".as_ref(),
+            zip.as_os_str(),
+            "-C".as_ref(),
+            tmp.as_os_str(),
+        ];
+        args.extend(entries.iter().map(std::ffi::OsStr::new));
+        run("tar.exe", &args)?;
         let dir = dest.parent().context("bad destination")?;
         std::fs::create_dir_all(dir)?;
         // A loaded DLL can't be overwritten but can be renamed: the old
@@ -662,11 +677,20 @@ fn fetch_runtime(dest: &Path) -> Result<()> {
             std::fs::rename(dest, &old)
                 .with_context(|| format!("moving {} aside", dest.display()))?;
         }
-        // DirectML.dll first: the runtime counts as the DirectML build
-        // only once both are there.
-        let dml_dest = dir.join("DirectML.dll");
-        std::fs::copy(tmp.join(dml), &dml_dest)
-            .with_context(|| format!("saving {}", dml_dest.display()))?;
+        // Clean up DirectML.dll from older builds (move aside if loaded).
+        let old_dml = dir.join("DirectML.dll");
+        if old_dml.is_file() && std::fs::remove_file(&old_dml).is_err() {
+            let aside = dir.join("DirectML.dll.old");
+            let _ = std::fs::remove_file(&aside);
+            let _ = std::fs::rename(&old_dml, &aside);
+        }
+        // Sibling DLLs first: the runtime counts as the WebGPU build only
+        // once all of them and chidoripop_onnxruntime.dll are in place.
+        for s in siblings {
+            let s_dest = dir.join(s);
+            std::fs::copy(tmp.join("onnxruntime/capi").join(s), &s_dest)
+                .with_context(|| format!("saving {}", s_dest.display()))?;
+        }
         std::fs::copy(tmp.join(ort), dest).with_context(|| format!("saving {}", dest.display()))?;
         Ok(())
     })();
@@ -702,15 +726,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn webgpu_runtime_check_and_stale_directml_cleanup() {
+        let (mut cfg, dir) = cfg_in("rt-webgpu");
+        let rt_dir = dir.join("runtime");
+        std::fs::create_dir_all(&rt_dir).unwrap();
+        let ort = rt_dir.join(RUNTIME_FILE);
+        std::fs::write(&ort, b"ort").unwrap();
+        std::fs::write(rt_dir.join("DirectML.dll"), b"dml").unwrap();
+        std::fs::write(rt_dir.join(format!("{RUNTIME_FILE}.old")), b"old").unwrap();
+        cfg.ppocr.runtime = Some(ort);
+
+        // DirectML runtime is NOT considered WebGPU-ready.
+        assert!(!runtime_ok(&cfg));
+        // Before WebGPU DLLs arrive, only .old is removed; DirectML.dll stays.
+        remove_replaced_runtime(&cfg);
+        assert!(!rt_dir.join(format!("{RUNTIME_FILE}.old")).exists());
+        assert!(rt_dir.join("DirectML.dll").is_file());
+
+        // Once all 3 WebGPU sibling DLLs exist, runtime_ok is true and stale
+        // DirectML.dll is cleaned up on next startup.
+        for dll in [
+            "dxcompiler.dll",
+            "dxil.dll",
+            "onnxruntime_providers_shared.dll",
+        ] {
+            std::fs::write(rt_dir.join(dll), b"webgpu").unwrap();
+        }
+        assert!(runtime_ok(&cfg));
+        remove_replaced_runtime(&cfg);
+        assert!(!rt_dir.join("DirectML.dll").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Downloads the v0.3 files (27 MB) over a v0.2 install.
     #[test]
-    #[ignore]
+    #[ignore = "downloads 27 MB"]
     fn upgrade_replaces_v02() {
         let (cfg, dir) = cfg_in("upgrade");
         std::fs::create_dir_all(dir.join("det")).unwrap();
         std::fs::write(dir.join("det/manga_det_v0.2.onnx"), b"old").unwrap();
         std::fs::write(dir.join("ppocrv6_dict.txt"), b"v0.2 dictionary").unwrap();
-        upgrade_ppocr(&cfg, &|s| eprintln!("{s}")).unwrap();
+        upgrade_ppocr(&cfg, &|s| tracing::info!("{s}")).unwrap();
         assert!(!ppocr_upgrade_pending(&cfg));
         for (url, dest, sha) in ppocr_files(&cfg) {
             let got = file_sha256(&dest).unwrap();

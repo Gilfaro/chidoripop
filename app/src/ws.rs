@@ -1,5 +1,5 @@
 //! Localhost WebSocket for the Electron overlay host: one client at a time,
-//! JSON text frames in both directions (chidoripop_ipc messages).
+//! JSON text frames in both directions (`chidoripop_ipc` messages).
 
 use std::net::TcpListener;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -34,7 +34,9 @@ impl WsServer {
                 };
                 tracing::info!("overlay host connected");
                 let (tx, rx): (Sender<String>, Receiver<String>) = channel();
-                *slot.lock().unwrap() = Some(tx);
+                *slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tx);
                 'conn: loop {
                     loop {
                         match rx.try_recv() {
@@ -59,7 +61,9 @@ impl WsServer {
                         Err(_) => break,
                     }
                 }
-                *slot.lock().unwrap() = None;
+                *slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                 tracing::info!("overlay host disconnected");
             }
         });
@@ -69,12 +73,15 @@ impl WsServer {
     pub fn send(&self, json: String) -> bool {
         self.out
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .is_some_and(|tx| tx.send(json).is_ok())
     }
 
     pub fn connected(&self) -> bool {
-        self.out.lock().unwrap().is_some()
+        self.out
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
     }
 }

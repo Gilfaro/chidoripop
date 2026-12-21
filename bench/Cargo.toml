@@ -3,6 +3,10 @@ name = "chidoripop-bench"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Benchmarks chidoripop's OCR engines on images, windows or screen regions"
 
 [[bin]]
 name = "chidoripop-bench"
@@ -17,3 +21,6 @@ serde_json.workspace = true
 tracing-subscriber.workspace = true
 toml.workspace = true
 chidoripop-anki.workspace = true
+
+[lints]
+workspace = true

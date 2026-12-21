@@ -50,14 +50,15 @@ pub fn encode(
     match format {
         ImageFormat::Webp => {
             let rgb = img.to_rgb();
-            let mem = webp::Encoder::from_rgb(&rgb, img.width, img.height).encode(quality as f32);
+            let mem =
+                webp::Encoder::from_rgb(&rgb, img.width, img.height).encode(f32::from(quality));
             Ok(mem.to_vec())
         }
         ImageFormat::Avif => {
             let rgb = img.to_rgb();
             let px: &[rgb::RGB8] = rgb::FromSlice::as_rgb(rgb.as_slice());
             let enc = ravif::Encoder::new()
-                .with_quality(quality as f32)
+                .with_quality(f32::from(quality))
                 .with_speed(avif_speed.clamp(1, 10))
                 .encode_rgb(imgref::Img::new(
                     px,
@@ -100,6 +101,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::print_stderr, reason = "timings of the optional real image")]
     fn encodes_avif_and_webp_with_downscale() {
         let img = sample();
         let avif = encode(&img, ImageFormat::Avif, 80, 1280, 0, 9).unwrap();

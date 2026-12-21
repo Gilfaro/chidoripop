@@ -1,5 +1,7 @@
 //! Times change polling of a screen rect via Desktop Duplication:
 //! cargo run --release -p chidoripop-capture --example pollbench -- x y w h
+#![allow(clippy::print_stdout, reason = "a command-line tool")]
+use anyhow::{Context, Result};
 use chidoripop_capture::{DirtyWatcher, ScreenRect};
 use std::time::{Duration, Instant};
 
@@ -13,18 +15,27 @@ fn cpu() -> f64 {
     unsafe {
         let (mut c, mut e, mut k, mut u): (u64, u64, u64, u64) =
             (zeroed(), zeroed(), zeroed(), zeroed());
-        GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u);
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &raw mut c,
+            &raw mut e,
+            &raw mut k,
+            &raw mut u,
+        );
         (k + u) as f64 / 1e4 // ms
     }
 }
 
-fn main() {
+fn main() -> Result<()> {
     let a: Vec<i32> = std::env::args()
         .skip(1)
-        .map(|s| s.parse().unwrap())
-        .collect();
-    let r = ScreenRect::new(a[0], a[1], a[2], a[3]);
-    let mut w = DirtyWatcher::new().expect("no DXGI");
+        .map(|s| s.parse())
+        .collect::<Result<_, _>>()?;
+    let [x, y, rw, rh] = a[..] else {
+        anyhow::bail!("usage: pollbench x y w h");
+    };
+    let r = ScreenRect::new(x, y, rw, rh);
+    let mut w = DirtyWatcher::new().context("no DXGI")?;
     w.dirty(r);
     let (mut td, mut tr, mut n, mut nd) = (0.0, 0.0, 0, 0);
     let c0 = cpu();
@@ -35,7 +46,7 @@ fn main() {
         td += t.elapsed().as_secs_f64() * 1000.0;
         if !d.is_empty() {
             if nd < 6 {
-                println!("dirty {:?}", d);
+                println!("dirty {d:?}");
             }
             nd += 1;
             let t = Instant::now();
@@ -47,8 +58,9 @@ fn main() {
     }
     println!(
         "{n} polls, {nd} dirty: dirty() avg {:.2} ms, read() avg {:.2} ms, CPU {:.0} ms total",
-        td / n as f64,
-        tr / nd.max(1) as f64,
+        td / f64::from(n),
+        tr / f64::from(nd.max(1)),
         cpu() - c0
     );
+    Ok(())
 }

@@ -136,8 +136,10 @@
   function toast(text) {
     toastEl.textContent = text;
     toastEl.hidden = false;
+    toastEl.classList.add("visible");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { toastEl.hidden = true; }, 3500);
+    const ms = Math.min(5500, Math.max(3200, 2200 + String(text).length * 35));
+    toastTimer = setTimeout(() => { toastEl.classList.remove("visible"); }, ms);
   }
 
   // Real pointer only: the popup warm-up's synthetic events must not

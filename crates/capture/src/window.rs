@@ -7,7 +7,13 @@ use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
-use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GA_ROOT, GA_ROOTOWNER, GW_HWNDNEXT, GWL_EXSTYLE, GetAncestor, GetClassNameW,
+    GetClientRect, GetForegroundWindow, GetTopWindow, GetWindow, GetWindowDisplayAffinity,
+    GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible, WDA_NONE, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    WindowFromPoint,
+};
 use windows::core::{BOOL, PWSTR};
 
 #[derive(Debug, Clone)]
@@ -37,23 +43,23 @@ pub fn info(h: isize) -> Option<WindowInfo> {
         let n = GetWindowTextW(w, &mut buf);
         let title = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
         let mut pid = 0u32;
-        GetWindowThreadProcessId(w, Some(&mut pid));
+        GetWindowThreadProcessId(w, Some(&raw mut pid));
         let exe = exe_name(pid).unwrap_or_default();
         let mut rc = RECT::default();
-        let _ = GetClientRect(w, &mut rc);
+        let _ = GetClientRect(w, &raw mut rc);
         let mut tl = POINT { x: 0, y: 0 };
-        let _ = ClientToScreen(w, &mut tl);
+        let _ = ClientToScreen(w, &raw mut tl);
         let client = ScreenRect::new(tl.x, tl.y, rc.right - rc.left, rc.bottom - rc.top);
         let mut fr = RECT::default();
         if DwmGetWindowAttribute(
             w,
             DWMWA_EXTENDED_FRAME_BOUNDS,
-            &mut fr as *mut _ as *mut _,
+            (&raw mut fr).cast(),
             std::mem::size_of::<RECT>() as u32,
         )
         .is_err()
         {
-            let _ = GetWindowRect(w, &mut fr);
+            let _ = GetWindowRect(w, &raw mut fr);
         }
         let frame = ScreenRect::new(fr.left, fr.top, fr.right - fr.left, fr.bottom - fr.top);
         Some(WindowInfo {
@@ -73,9 +79,13 @@ fn exe_name(pid: u32) -> Option<String> {
         let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
-        let ok =
-            QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
-                .is_ok();
+        let ok = QueryFullProcessImageNameW(
+            p,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &raw mut len,
+        )
+        .is_ok();
         let _ = CloseHandle(p);
         if !ok {
             return None;
@@ -146,7 +156,7 @@ unsafe fn occluding_rect(
         }
         // Cheap reject first: most windows above the target are elsewhere.
         let mut wr = RECT::default();
-        GetWindowRect(h, &mut wr).ok()?;
+        GetWindowRect(h, &raw mut wr).ok()?;
         let outer = ScreenRect::new(wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top);
         if !overlaps(outer, area) || cloaked(h) {
             return None;
@@ -156,12 +166,12 @@ unsafe fn occluding_rect(
             return None;
         }
         let mut pid = 0u32;
-        GetWindowThreadProcessId(h, Some(&mut pid));
+        GetWindowThreadProcessId(h, Some(&raw mut pid));
         if pid == own_pid || GetAncestor(h, GA_ROOTOWNER).0 as isize == target {
             return None;
         }
         let mut aff = 0u32;
-        if GetWindowDisplayAffinity(h, &mut aff).is_ok() && aff != WDA_NONE.0 {
+        if GetWindowDisplayAffinity(h, &raw mut aff).is_ok() && aff != WDA_NONE.0 {
             return None;
         }
         let mut buf = [0u16; 64];
@@ -177,7 +187,7 @@ unsafe fn occluding_rect(
         let _ = DwmGetWindowAttribute(
             h,
             DWMWA_EXTENDED_FRAME_BOUNDS,
-            &mut r as *mut _ as *mut _,
+            (&raw mut r).cast(),
             std::mem::size_of::<RECT>() as u32,
         );
         let c = clip_rect(
@@ -222,9 +232,7 @@ pub fn at_point(x: i32, y: i32) -> Option<WindowInfo> {
 
 fn cloaked(w: HWND) -> bool {
     let mut c = 0u32;
-    unsafe {
-        DwmGetWindowAttribute(w, DWMWA_CLOAKED, &mut c as *mut _ as *mut _, 4).is_ok() && c != 0
-    }
+    unsafe { DwmGetWindowAttribute(w, DWMWA_CLOAKED, (&raw mut c).cast(), 4).is_ok() && c != 0 }
 }
 
 /// Visible top-level windows with a title.
@@ -240,14 +248,14 @@ pub fn list() -> Vec<WindowInfo> {
     }
     let mut handles: Vec<isize> = Vec::new();
     unsafe {
-        let _ = EnumWindows(Some(cb), LPARAM(&mut handles as *mut _ as isize));
+        let _ = EnumWindows(Some(cb), LPARAM(&raw mut handles as isize));
     }
     handles.into_iter().filter_map(info).collect()
 }
 
 /// The visible window whose title contains `title` and/or whose exe name
 /// equals `exe` (case-insensitive), topmost first. A shown, non-empty one
-/// wins over a minimized one: some engines (KiriKiri, for one) keep a
+/// wins over a minimized one: some engines (`KiriKiri`, for one) keep a
 /// minimized "application" window with the game's title and exe.
 pub fn find(title: Option<&str>, exe: Option<&str>) -> Option<WindowInfo> {
     let title = title.map(str::to_lowercase);

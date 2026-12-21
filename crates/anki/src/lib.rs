@@ -1,4 +1,4 @@
-//! Mining support: AnkiConnect client, screenshot encoding (WebP/AVIF) and
+//! Mining support: `AnkiConnect` client, screenshot encoding (WebP/AVIF) and
 //! filling a freshly mined note's empty picture field.
 //!
 //! Hachidori (overlay mode) creates the note itself through the sharing
@@ -19,7 +19,7 @@ pub use encode::{ImageFormat, encode};
 #[serde(default)]
 pub struct AnkiConfig {
     pub fill_screenshot: bool,
-    /// AnkiConnect URL; empty = the one Hachidori uses (via the bridge), else 127.0.0.1:8765.
+    /// `AnkiConnect` URL; empty = the one Hachidori uses (via the bridge), else 127.0.0.1:8765.
     pub url: String,
     pub key: String,
     /// Hachidori Relay's Yomitan-compatible API, used to find which field
@@ -92,7 +92,8 @@ impl AnkiConnect {
     }
 
     pub fn invoke(&self, action: &str, params: Value) -> Result<Value> {
-        let mut body = json!({ "action": action, "version": 6, "params": params });
+        let mut body = json!({ "action": action, "version": 6 });
+        body["params"] = params;
         if !self.key.is_empty() {
             body["key"] = Value::String(self.key.clone());
         }
@@ -187,7 +188,7 @@ const FALLBACK_FIELDS: &[&str] = &[
 pub struct NoteContext<'a> {
     pub note_id: i64,
     pub template: Option<&'a str>,
-    /// AnkiConnect URL/key from Hachidori's settings, if known.
+    /// `AnkiConnect` URL/key from Hachidori's settings, if known.
     pub url: Option<&'a str>,
     pub key: Option<&'a str>,
     /// Used in the media file name.
@@ -240,7 +241,7 @@ pub fn fill_note_picture(
             .iter()
             .filter(|f| fields.contains_key(**f))
             .take(1)
-            .map(|s| s.to_string())
+            .map(std::string::ToString::to_string)
             .collect();
     }
     targets.retain(|f| empty(f));
@@ -259,8 +260,7 @@ pub fn fill_note_picture(
     )?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_millis());
     let safe: String = ctx
         .source
         .chars()

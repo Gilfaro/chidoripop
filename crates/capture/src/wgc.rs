@@ -8,9 +8,13 @@ use std::time::{Duration, Instant};
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
-use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
@@ -42,13 +46,13 @@ fn grab(item: &GraphicsCaptureItem) -> Result<BgraImage> {
         D3D11CreateDevice(
             None,
             D3D_DRIVER_TYPE_HARDWARE,
-            Default::default(),
+            HMODULE::default(),
             D3D11_CREATE_DEVICE_BGRA_SUPPORT,
             None,
             D3D11_SDK_VERSION,
-            Some(&mut device),
+            Some(&raw mut device),
             None,
-            Some(&mut context),
+            Some(&raw mut context),
         )
         .context("D3D11CreateDevice")?;
         let device: ID3D11Device = device.context("no D3D11 device")?;
@@ -82,17 +86,17 @@ fn grab(item: &GraphicsCaptureItem) -> Result<BgraImage> {
         let access: IDirect3DDxgiInterfaceAccess = surface.cast()?;
         let tex: ID3D11Texture2D = access.GetInterface()?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
-        tex.GetDesc(&mut desc);
+        tex.GetDesc(&raw mut desc);
         desc.Usage = D3D11_USAGE_STAGING;
         desc.BindFlags = 0;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
         desc.MiscFlags = 0;
         let mut staging = None;
-        device.CreateTexture2D(&desc, None, Some(&mut staging))?;
+        device.CreateTexture2D(&raw const desc, None, Some(&raw mut staging))?;
         let staging = staging.context("no staging texture")?;
         context.CopyResource(&staging, &tex);
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+        context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&raw mut mapped))?;
         let (w, h) = (desc.Width as usize, desc.Height as usize);
         let mut data = Vec::with_capacity(w * h * 4);
         for row in 0..h {

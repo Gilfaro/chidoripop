@@ -1,16 +1,19 @@
 //! Prints an ONNX model's inputs/outputs: cargo run -p chidoripop-ocr-onnx --example onnxinfo -- model.onnx...
+#![allow(clippy::print_stdout, reason = "a command-line tool")]
+use anyhow::{Result, anyhow};
 use ort::session::Session;
-fn main() {
+
+fn main() -> Result<()> {
     let env = ort::init_from("runtime/chidoripop_onnxruntime.dll")
-        .unwrap()
+        .map_err(|e| anyhow!("{e}"))?
         .with_name("info")
         .build()
-        .unwrap();
+        .map_err(|e| anyhow!("{e}"))?;
     for p in std::env::args().skip(1) {
         let s = Session::builder(&env)
-            .unwrap()
+            .map_err(|e| anyhow!("{e}"))?
             .commit_from_file(&p)
-            .unwrap();
+            .map_err(|e| anyhow!("{e}"))?;
         println!("{p}");
         for i in s.inputs() {
             println!("  in  {} {:?}", i.name(), i.dtype());
@@ -19,4 +22,5 @@ fn main() {
             println!("  out {} {:?}", o.name(), o.dtype());
         }
     }
+    Ok(())
 }

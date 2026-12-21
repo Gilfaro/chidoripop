@@ -31,6 +31,13 @@ pub struct Line {
     /// Block (paragraph) index after layout; engines may pre-fill a hint.
     #[serde(rename = "b", default, skip_serializing_if = "Option::is_none")]
     pub block: Option<i32>,
+    /// Measured cross-axis ink glyph thickness in pixels (excluding DB box
+    /// padding and absorbed ruby bands), used for accurate furigana separation.
+    #[serde(skip)]
+    pub ink_thickness: Option<f32>,
+    /// Median CTC center-to-center character spacing along the reading axis.
+    #[serde(skip)]
+    pub char_pitch: Option<f32>,
 }
 
 impl Line {
@@ -42,6 +49,8 @@ impl Line {
             glyphs: Vec::new(),
             confidence: None,
             block: None,
+            ink_thickness: None,
+            char_pitch: None,
         }
     }
     pub fn rect(&self) -> Rect {
@@ -80,6 +89,12 @@ impl OcrResult {
     pub fn scale(&mut self, sx: f32, sy: f32) {
         for line in &mut self.lines {
             line.quad = line.quad.scale(sx, sy);
+            if let Some(t) = &mut line.ink_thickness {
+                *t *= if line.vertical { sx } else { sy };
+            }
+            if let Some(p) = &mut line.char_pitch {
+                *p *= if line.vertical { sy } else { sx };
+            }
             for g in &mut line.glyphs {
                 g.rect = g.rect.scale(sx, sy);
             }
@@ -94,4 +109,14 @@ pub trait OcrEngine: Send {
     /// Engines must return raw lines; [`layout::finish`] fills glyphs,
     /// direction, furigana and order afterwards.
     fn recognize(&mut self, img: &BgraImage) -> anyhow::Result<OcrResult>;
+
+    /// Fast detector-only text presence check inside `roi` (image pixels),
+    /// used by auto-capture to veto out-of-zone static false positives
+    /// (game HUDs, paused video frames, camera cuts) before running full
+    /// recognition and language-model scoring.
+    ///
+    /// Returns `Ok(None)` when the engine has no separate detector stage.
+    fn has_text_in_roi(&mut self, _img: &BgraImage, _roi: Rect) -> anyhow::Result<Option<bool>> {
+        Ok(None)
+    }
 }

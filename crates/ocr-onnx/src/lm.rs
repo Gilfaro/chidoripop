@@ -55,7 +55,7 @@ impl Table {
         self.keys
             .binary_search(&key)
             .ok()
-            .map(|i| self.vals[i] as f64)
+            .map(|i| f64::from(self.vals[i]))
     }
 }
 
@@ -165,7 +165,7 @@ impl CtcLm {
     /// as (character, frame) when it differs.
     pub(crate) fn rescore(
         &self,
-        probs: ArrayView2<f32>,
+        probs: &ArrayView2<f32>,
         greedy: &[(usize, usize)],
     ) -> Option<Vec<(char, usize)>> {
         let g: Vec<(char, usize)> = greedy
@@ -191,7 +191,7 @@ impl CtcLm {
         (!same).then_some(out)
     }
 
-    fn beam_search(&self, probs: ArrayView2<f32>) -> Vec<(usize, usize)> {
+    fn beam_search(&self, probs: &ArrayView2<f32>) -> Vec<(usize, usize)> {
         #[derive(Clone)]
         struct Beam {
             pb: f64,
@@ -224,7 +224,7 @@ impl CtcLm {
             }
             let lps: Vec<(usize, f64)> = top
                 .iter()
-                .map(|&(c, p)| (c, (p as f64 + 1e-12).ln()))
+                .map(|&(c, p)| (c, (f64::from(p) + 1e-12).ln()))
                 .collect();
             let cand: Vec<(usize, f64)> = lps
                 .iter()
@@ -239,21 +239,19 @@ impl CtcLm {
             let mut index: HashMap<Vec<usize>, usize> = HashMap::new();
             // Merges into `key`'s entry, or makes one (prefix and beam
             // only built for new entries).
-            let mut add =
-                |key: &[usize], pb: f64, pnb: f64, make: &dyn Fn() -> Beam| match index.get(key) {
-                    Some(&at) => {
-                        let x = &mut next[at].1;
-                        x.pb = lae(x.pb, pb);
-                        x.pnb = lae(x.pnb, pnb);
-                    }
-                    None => {
-                        let mut b = make();
-                        b.pb = pb;
-                        b.pnb = pnb;
-                        index.insert(key.to_vec(), next.len());
-                        next.push((key.to_vec(), b));
-                    }
-                };
+            let mut add = |key: &[usize], pb: f64, pnb: f64, make: &dyn Fn() -> Beam| {
+                if let Some(&at) = index.get(key) {
+                    let x = &mut next[at].1;
+                    x.pb = lae(x.pb, pb);
+                    x.pnb = lae(x.pnb, pnb);
+                } else {
+                    let mut b = make();
+                    b.pb = pb;
+                    b.pnb = pnb;
+                    index.insert(key.to_vec(), next.len());
+                    next.push((key.to_vec(), b));
+                }
+            };
             let mut p2: Vec<usize> = Vec::new();
             for (pref, beam) in &beams {
                 let tot = lae(beam.pb, beam.pnb);
@@ -266,7 +264,9 @@ impl CtcLm {
                     if i == 0 {
                         continue;
                     }
-                    *p2.last_mut().unwrap() = i;
+                    if let Some(slot) = p2.last_mut() {
+                        *slot = i;
+                    }
                     let make = || {
                         let (dl, h2) = self.lm_seq(beam.h, &self.fv[i]);
                         let mut frames = beam.frames.clone();
@@ -312,8 +312,9 @@ impl CtcLm {
                 best = Some((s, x));
             }
         }
-        best.map(|(_, (pref, b))| pref.iter().copied().zip(b.frames.iter().copied()).collect())
-            .unwrap_or_default()
+        best.map_or_default(|(_, (pref, b))| {
+            pref.iter().copied().zip(b.frames.iter().copied()).collect()
+        })
     }
 }
 
@@ -323,7 +324,7 @@ fn key(chars: impl Iterator<Item = Option<u16>>) -> Option<u64> {
     let mut k = 0u64;
     let mut n = 0u64;
     for c in chars {
-        k |= (c? as u64) << (12 * n);
+        k |= u64::from(c?) << (12 * n);
         n += 1;
     }
     Some(k | (n << 60))
@@ -373,8 +374,32 @@ fn small_pair(x: char, y: char) -> bool {
         .any(|(s, b)| (x, y) == (s, b) || (x, y) == (b, s))
 }
 
+fn is_roman_or_ascii(c: char) -> bool {
+    c.is_ascii_alphanumeric() || ('\u{2160}'..='\u{217F}').contains(&c)
+}
+
+fn is_protected_ascii_span(gc: &[char], i1: usize, i2: usize) -> bool {
+    let gs = &gc[i1..i2];
+    if gs.is_empty() || !gs.iter().all(|&c| is_roman_or_ascii(c)) {
+        return false;
+    }
+    if gs.len() >= 2 {
+        return true;
+    }
+    let ch = gs[0];
+    if ('\u{2160}'..='\u{217F}').contains(&ch) {
+        return true;
+    }
+    let at_edge = i1 == 0 || i2 == gc.len();
+    let near_ascii = (i1 > 0 && gc[i1 - 1].is_ascii()) || (i2 < gc.len() && gc[i2].is_ascii());
+    if at_edge || near_ascii {
+        return true;
+    }
+    !matches!(ch, 'I' | 'l' | '1' | 'O' | '0')
+}
+
 /// Keeps the greedy reading where the LM only touched marks, repeated
-/// characters, small kana or punctuation (`_veto` with "1mrs").
+/// characters, small kana, ASCII/Roman numerals, or punctuation.
 fn veto(g: &[(char, usize)], p: &[(char, usize)]) -> Vec<(char, usize)> {
     let gc: Vec<char> = g.iter().map(|x| x.0).collect();
     let pc: Vec<char> = p.iter().map(|x| x.0).collect();
@@ -385,6 +410,7 @@ fn veto(g: &[(char, usize)], p: &[(char, usize)]) -> Vec<(char, usize)> {
         let keep_greedy = match op {
             Op::Equal => false,
             _ if both().any(|&c| is_mark(c)) => true,
+            _ if is_protected_ascii_span(&gc, i1, i2) => true,
             _ if {
                 let first = both().next();
                 first.is_some_and(|f| both().all(|&c| c == *f))
@@ -416,7 +442,7 @@ enum Op {
     Insert,
 }
 
-/// difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes().
+/// difflib.SequenceMatcher(None, a, b, `autojunk=False).get_opcodes()`.
 fn opcodes(a: &[char], b: &[char]) -> Vec<(Op, usize, usize, usize, usize)> {
     let mut b2j: HashMap<char, Vec<usize>> = HashMap::new();
     for (j, &c) in b.iter().enumerate() {
@@ -427,7 +453,7 @@ fn opcodes(a: &[char], b: &[char]) -> Vec<(Op, usize, usize, usize, usize)> {
         let mut j2len: HashMap<usize, usize> = HashMap::new();
         for (i, c) in a.iter().enumerate().take(ahi).skip(alo) {
             let mut new = HashMap::new();
-            for &j in b2j.get(c).map(Vec::as_slice).unwrap_or(&[]) {
+            for &j in b2j.get(c).map_or(&[][..], Vec::as_slice) {
                 if j < blo {
                     continue;
                 }
@@ -595,10 +621,11 @@ mod tests {
     }
 
     /// Against the reference `ctc_lm.py`: `PPOCR_HF` is a folder with
-    /// ppocrv6_dict.txt and lm/manga_lm3.npz, `PPOCR_LM_CASES` one with
+    /// `ppocrv6_dict.txt` and `lm/manga_lm3.npz`, `PPOCR_LM_CASES` one with
     /// cases.json and <n>.f32 probability dumps.
     #[test]
-    #[ignore]
+    #[ignore = "needs PPOCR_HF and the reference dumps"]
+    #[allow(clippy::print_stderr, reason = "lists the cases that differ")]
     fn parity_with_reference() {
         let hf = std::path::PathBuf::from(std::env::var("PPOCR_HF").unwrap());
         let dir = std::path::PathBuf::from(std::env::var("PPOCR_LM_CASES").unwrap());
@@ -632,7 +659,7 @@ mod tests {
                     )
                 })
                 .collect();
-            let got: String = match lm.rescore(probs, &g) {
+            let got: String = match lm.rescore(&probs, &g) {
                 Some(v) => v.into_iter().map(|x| x.0).collect(),
                 None => c["greedy_text"].as_str().unwrap().to_string(),
             };

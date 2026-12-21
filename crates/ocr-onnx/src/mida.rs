@@ -1,11 +1,11 @@
 //! mida (rtr46/mida): meiki's author's experimental line detector, a
 //! kernel detector at stride 8 that finds horizontal and vertical lines.
-//! The decode follows vita-vn-ocr's `eval/mida_det.py` (the author's own is
-//! unpublished), with the settings vita-vn-ocr registered: the image fit
-//! into 960 × 544 (up or down, no padding), BGR / 255, kernel logit > 0,
-//! components of at least two cells, each end grown by the line's
-//! thickness, then a pad on the ends (vita-vn-ocr pads all sides; across
-//! the line it hurt every recognizer here).
+//! The decode follows the author's `infer_mida.py`: RGB / 255, kernel
+//! probability > 0.5 (logit > 0), 4-connected components of at least two
+//! cells, at least 2 px across, no end-growth. It fits the image into
+//! 960 × 544 (up or down, no padding) where the reference caps it at
+//! 600,000 pixels: the same error rate on the samples, and faster. Then a
+//! pad on the ends only (across the line it hurt every recognizer here).
 //!
 //! Network: `images` (1, 3, h, w) float32, any h and w → `maps`
 //! (1, 4, ⌈h/8⌉, ⌈w/8⌉): K (kernel logit, a band along a line's middle),
@@ -23,7 +23,7 @@ const FIT_W: f32 = 960.0;
 const FIT_H: f32 = 544.0;
 const THRESHOLD: f32 = 0.0;
 const MIN_CELLS: usize = 2;
-const ALONG: f32 = 1.0;
+const MIN_ACROSS: f32 = 2.0;
 const FRAME_PAD_BASE: f32 = 4.0;
 
 /// A detected line in image pixels.
@@ -63,8 +63,8 @@ impl Mida {
             let row = &resized.data[y * resized.stride()..][..cwu * 4];
             for (x, px) in row.as_chunks::<4>().0.iter().enumerate() {
                 for c in 0..3 {
-                    // BGRA → BGR planes.
-                    input[[0, c, y, x]] = px[c] as f32 / 255.0;
+                    // BGRA → RGB planes.
+                    input[[0, c, y, x]] = f32::from(px[2 - c]) / 255.0;
                 }
             }
         }
@@ -130,11 +130,10 @@ impl Mida {
             }
             let n = comp.len() as f32;
             let (near, far) = (near / n, far / n);
-            if far <= near {
+            if far - near < MIN_ACROSS {
                 continue;
             }
-            let t = ALONG * (far - near);
-            let (lo, hi) = (STRIDE * lo as f32 - t, STRIDE * (hi + 1) as f32 + t);
+            let (lo, hi) = (STRIDE * lo as f32, STRIDE * (hi + 1) as f32);
             let (x0, x1, y0, y1) = if vertical {
                 (near / fx, far / fx, lo / fy, hi / fy)
             } else {
