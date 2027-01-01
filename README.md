@@ -103,8 +103,8 @@ vertical = "ppocr"           # vertical lines: ppocr | meiki (no PP-OCR download
 
 [dictionary]
 definition_scan_delay_ms = 500   # rest this long on a word in a popup to open a nested popup
-popup_width_px = 560             # 280–1200
-popup_height_px = 650            # 200–900
+popup_width_px = 0               # 0 follows your browser's Hachidori; else 280–1200
+popup_height_px = 0              # 0 follows your browser's Hachidori; else 200–900
 
 [anki]
 format = "webp"              # webp | avif
@@ -118,6 +118,8 @@ enabled = false              # host the Hachidori relay in chidoripop instead of
 port = 8771                  # Sharing port (set the same one in your browser's Hachidori)
 api_port = 19633             # Yomitan API port, 0 = off
 ```
+
+While chidoripop is linked to the Hachidori in your browser, its popup takes on that Hachidori's popup size and layout, including the headword position and scale. Set `popup_width_px` or `popup_height_px` to override the size for chidoripop alone; leave them 0 to follow your browser's Hachidori, or to use Hachidori's own default when chidoripop isn't linked.
 
 `[relay] enabled = true` runs the Hachidori relay ([hachidori-relay](https://github.com/Gilfaro/hachidori-relay)) inside chidoripop, so the Hachidori Relay Anki add-on isn't needed for lookups. It then overrides the endpoints: chidoripop links to `127.0.0.1:<port>` and finds the screenshot field through `http://127.0.0.1:<api_port>` instead of `[anki] relay_api_url`. The tray menu shows whether it's running at the top. If the port is busy (for example, the add-on is running too), it tries again every 10 s.
 
