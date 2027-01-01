@@ -232,7 +232,8 @@ pub struct DictionaryCfg {
     /// before it opens a nested popup, so that moving the mouse across a
     /// popup doesn't open others. Hachidori's own default is 0.
     pub definition_scan_delay_ms: u32,
-    /// Popup size (Hachidori's limits: 280–1200 × 200–900).
+    /// Popup size (Hachidori's limits: 280–1200 × 200–900). 0 follows the
+    /// Hachidori this one links to, and its own default when unlinked.
     pub popup_width_px: u32,
     pub popup_height_px: u32,
 }
@@ -240,19 +241,26 @@ impl Default for DictionaryCfg {
     fn default() -> Self {
         Self {
             definition_scan_delay_ms: 500,
-            popup_width_px: 560,
-            popup_height_px: 650,
+            popup_width_px: 0,
+            popup_height_px: 0,
         }
     }
 }
 impl DictionaryCfg {
-    /// The Hachidori options patch (its `reader-options.js` names).
+    /// The Hachidori options patch (its `reader-options.js` names). A popup
+    /// size is only sent when set, so a linked popup keeps following the
+    /// Hachidori in the reader's browser until chidoripop overrides it.
     pub fn options(&self) -> serde_json::Value {
-        serde_json::json!({
+        let mut patch = serde_json::json!({
             "definitionScanDelayMs": self.definition_scan_delay_ms.min(5000),
-            "popupWidthPx": self.popup_width_px.clamp(280, 1200),
-            "popupHeightPx": self.popup_height_px.clamp(200, 900),
-        })
+        });
+        if self.popup_width_px != 0 {
+            patch["popupWidthPx"] = serde_json::json!(self.popup_width_px.clamp(280, 1200));
+        }
+        if self.popup_height_px != 0 {
+            patch["popupHeightPx"] = serde_json::json!(self.popup_height_px.clamp(200, 900));
+        }
+        patch
     }
 }
 
@@ -584,6 +592,35 @@ exe = \"game.exe\"
             toml::to_string(&cfg).unwrap()
         );
         std::fs::remove_file(p).ok();
+    }
+
+    #[test]
+    fn dictionary_popup_size_follows_the_linked_hachidori_until_set() {
+        let mut cfg = DictionaryCfg::default();
+        assert_eq!(
+            cfg.options(),
+            serde_json::json!({ "definitionScanDelayMs": 500 })
+        );
+        cfg.popup_width_px = 700;
+        cfg.popup_height_px = 300;
+        assert_eq!(
+            cfg.options(),
+            serde_json::json!({
+                "definitionScanDelayMs": 500,
+                "popupWidthPx": 700,
+                "popupHeightPx": 300,
+            })
+        );
+        cfg.popup_width_px = 5000;
+        cfg.popup_height_px = 50;
+        assert_eq!(
+            cfg.options(),
+            serde_json::json!({
+                "definitionScanDelayMs": 500,
+                "popupWidthPx": 1200,
+                "popupHeightPx": 200,
+            })
+        );
     }
 
     #[test]
